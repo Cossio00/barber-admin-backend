@@ -77,6 +77,7 @@ async function getServices(req: any, res: any) {
 
 async function getServicesAgenda(req: any, res: any) {
   const barbershopid = req.user?.barbershopid;
+  const barberid = req.user?.userId;
   if (!barbershopid) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
   }
@@ -90,11 +91,11 @@ async function getServicesAgenda(req: any, res: any) {
       FROM service s
       JOIN client c ON s.serviceclientid = c.clientid
       JOIN category cat ON s.servicecategoryid = cat.categoryid
-      WHERE DATE(s.servicedate) = ? AND s.barbershopid = ?
+      WHERE DATE(s.servicedate) = ? AND s.barbershopid = ? AND s.serviceuserid = ?
       ORDER BY s.servicedate;
     `;
 
-    const rows: any = await db.query(sql, [date, barbershopid]);
+    const rows: any = await db.query(sql, [date, barbershopid, barberid]);
 
     const services = new ServicesGet();
     for (const row of rows) {
@@ -113,7 +114,9 @@ async function getServicesAgenda(req: any, res: any) {
 }
 
 async function createService(req: any, res: any) {
+  const userid = req.user?.userId;
   const barbershopid = req.user?.barbershopid;
+
   if (!barbershopid) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
   }
@@ -121,23 +124,32 @@ async function createService(req: any, res: any) {
   try {
     let serviceID = randomUUID().slice(0, 30);
     const service = new Service(req.body);
+    
     service.setServiceId(serviceID);
 
     const serviceDate = new Date(service.getServiceDate());
     const monthYear = `${serviceDate.getFullYear()}-${(serviceDate.getMonth() + 1).toString().padStart(2, '0')}`;
 
     const restrainDate: any = await db.query(
-      `SELECT * FROM closure WHERE closuremonthyear = ? AND barbershopid = ?`,
-      [monthYear, barbershopid]
+      `SELECT * FROM closure WHERE closuremonthyear = ? AND barbershopid = ? AND closureuserid = ?`,
+      [monthYear, barbershopid, userid]
     );
 
     if (restrainDate.length !== 0) {
       return ApiResponse.error(res, "Mês já fechado. Não é possível criar novo serviço.", "MONTH_ALREADY_CLOSED", 403);
     }
 
+    const categoryData: any = await db.query(
+      `SELECT categoryvalue, categoryduration FROM category WHERE categoryid = ?`,
+      [service.getServiceCategory()]
+    )
+
+    service.setServiceValue(categoryData[0].categoryvalue)
+    service.setServiceDuration(categoryData[0].categoryduration)
+
     const sql = `
-      INSERT INTO service (serviceid, serviceclientid, servicedate, servicecategoryid, barbershopid)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO service (serviceid, serviceclientid, servicedate, servicecategoryid, serviceduration, servicevalue, serviceuserid, barbershopid)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
     const result: any = await db.query(sql, [
@@ -145,6 +157,9 @@ async function createService(req: any, res: any) {
       service.getServiceClient(),
       service.getServiceDate(),
       service.getServiceCategory(),
+      service.getServiceDuration(),
+      service.getServiceValue(),
+      userid,
       barbershopid
     ]);
 

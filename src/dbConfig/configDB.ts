@@ -7,7 +7,7 @@ const config = {
         password: process.env.DB_PASSWORD || "",
         database: process.env.DB_NAME || "barber_admin",
         ssl: {
-            rejectUnauthorized: true
+            rejectUnauthorized: false
         },
     }
 };

@@ -16,6 +16,7 @@ function validateClientData(client: Client): { isValid: boolean; errorMessage?: 
   return { isValid: true };
 }
 
+
 async function getClient(req: any, res: any) {
   const barbershopId = req.user?.barbershopid;
 
@@ -25,70 +26,128 @@ async function getClient(req: any, res: any) {
 
   try {
     const rows: any = await db.query(
-      `SELECT * FROM client WHERE barbershopid = ?`, 
+      `SELECT c.*
+       FROM client c
+       INNER JOIN barbershopclient bc
+         ON bc.clientid = c.clientid
+       WHERE bc.barbershopid = ?
+       AND bc.active = 1`,
       [barbershopId]
     );
 
     const clientsObj = new Clients();
+
     for (const row of rows) {
       clientsObj.add(new Client(row));
     }
 
-    return ApiResponse.successList(res, { 
-      clients: clientsObj.list() 
+    return ApiResponse.successList(res, {
+      clients: clientsObj.list()
     }, "Clientes listados com sucesso");
+
   } catch (err: any) {
     console.error('Error fetching clients:', err);
+
     if (err.code === 'ECONNREFUSED' || err.code === 'ER_CON_COUNT_ERROR') {
       return ApiResponse.error(res, "Erro de conexão com o banco de dados", "DB_CONNECTION_ERROR", 500);
     }
+
     return ApiResponse.error(res, "Erro ao buscar lista de clientes", "DB_SELECT_FAILED", 500);
   }
 }
 
+
+
 async function createClient(req: any, res: any) {
   const barbershopId = req.user?.barbershopid;
+
   if (!barbershopId) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_barbershopid", 401);
   }
 
   try {
-    let clientID = randomUUID().slice(0, 30);
     const client = new Client(req.body);
-    client.setId(clientID);
 
     const validation = validateClientData(client);
+
     if (!validation.isValid) {
       return ApiResponse.error(res, validation.errorMessage!, validation.errorTag!, 400);
     }
 
-    const sql = `
-      INSERT INTO client (clientid, clientname, clientphone, barbershopid) 
-      VALUES (?, ?, ?, ?)
-    `;
+    const existingClient: any = await db.query(
+      `SELECT clientid FROM client WHERE clientphone = ?`,
+      [client.getPhone()]
+    );
 
-    const result: any = await db.query(sql, [
-      client.getId(), 
-      client.getName(), 
-      client.getPhone(),
-      barbershopId
-    ]);
+    let clientID: string;
 
-    if (result.affectedRows > 0) {
-      return ApiResponse.success(res, "Cliente criado com sucesso", { clientId: clientID }, 201);
+    if (existingClient.length > 0) {
+      clientID = existingClient[0].clientid;
+
+    } else {
+      
+      clientID = randomUUID().slice(0, 30);
+
+      const insertClient: any = await db.query(
+        `INSERT INTO client (clientid, clientname, clientphone)
+         VALUES (?, ?, ?)`,
+        [
+          clientID,
+          client.getName(),
+          client.getPhone()
+        ]
+      );
+
+      if (insertClient.affectedRows === 0) {
+        return ApiResponse.error(res, "Não foi possível inserir o cliente", "DB_INSERT_FAILED", 500);
+      }
     }
 
-    return ApiResponse.error(res, "Não foi possível inserir o cliente", "DB_INSERT_FAILED", 500);
+    const existingRelation: any = await db.query(
+      `SELECT clientid
+       FROM barbershopclient
+       WHERE barbershopid = ? AND clientid = ?`,
+      [barbershopId, clientID]
+    );
+
+    if (existingRelation.length > 0) {
+      return ApiResponse.error(
+        res,
+        "Cliente já cadastrado nesta barbearia",
+        "CLIENT_ALREADY_EXISTS",
+        409
+      );
+    }
+
+    const result: any = await db.query(
+      `INSERT INTO barbershopclient (barbershopid, clientid)
+       VALUES (?, ?)`,
+      [barbershopId, clientID]
+    );
+
+    if (result.affectedRows > 0) {
+      return ApiResponse.success(
+        res,
+        "Cliente criado com sucesso",
+        { clientId: clientID },
+        201
+      );
+    }
+
+    return ApiResponse.error(res, "Não foi possível associar o cliente à barbearia", "DB_INSERT_FAILED", 500);
+
   } catch (err: any) {
     console.error('Error creating client:', err);
 
     if (err.code === 'ER_DUP_ENTRY') {
-      return ApiResponse.error(res, "Cliente com identificador duplicado", "DUPLICATE_CLIENT_ENTRY", 409);
+      return ApiResponse.error(res, "Cliente já cadastrado", "DUPLICATE_CLIENT_ENTRY", 409);
     }
+
     return ApiResponse.error(res, "Erro interno ao criar cliente", "CREATE_CLIENT_FAILED", 500);
   }
 }
 
+/* ================ DEPRECATED. GLOBAL CLIENT MUST NOT BE EDITED BY BARBER
 async function updateClient(req: any, res: any) {
   const barbershopId = req.user?.barbershopid;
   if (!barbershopId) {
@@ -139,9 +198,11 @@ async function updateClient(req: any, res: any) {
     return ApiResponse.error(res, "Erro interno ao atualizar cliente", "UPDATE_CLIENT_FAILED", 500);
   }
 }
+================ DEPRECATED.*/
 
 async function deleteClient(req: any, res: any) {
   const barbershopId = req.user?.barbershopid;
+
   if (!barbershopId) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_barbershopid", 401);
   }
@@ -149,30 +210,47 @@ async function deleteClient(req: any, res: any) {
   try {
     const clientId = req.params['id'];
 
-    const checkSql = `SELECT clientid FROM client WHERE clientid = ? AND barbershopid = ?`;
-    const checkResult: any = await db.query(checkSql, [clientId, barbershopId]);
+    const checkSql = `
+      SELECT clientid
+      FROM barbershopclient
+      WHERE clientid = ?
+      AND barbershopid = ?
+      AND active = 1
+    `;
+
+    const checkResult: any = await db.query(checkSql, [
+      clientId,
+      barbershopId
+    ]);
 
     if (checkResult.length === 0) {
       return ApiResponse.error(res, "Cliente não encontrado", "CLIENT_NOT_FOUND", 404);
     }
 
-    const sql = `DELETE FROM client WHERE clientid = ? AND barbershopid = ?`;
-    const result: any = await db.query(sql, [clientId, barbershopId]);
+    const sql = `
+      UPDATE barbershopclient
+      SET active = 0
+      WHERE clientid = ?
+      AND barbershopid = ?
+    `;
+
+    const result: any = await db.query(sql, [
+      clientId,
+      barbershopId
+    ]);
 
     if (result.affectedRows > 0) {
       return ApiResponse.success(res, "Cliente removido com sucesso");
     }
 
     return ApiResponse.error(res, "Não foi possível remover o cliente", "DB_DELETE_FAILED", 500);
+
   } catch (err: any) {
     console.error('Error deleting client:', err);
-
-    if (err.code === 'ER_ROW_IS_REFERENCED_2' || err.code === 'ER_ROW_IS_REFERENCED') {
-      return ApiResponse.error(res, "Não é possível excluir cliente pois existem registros vinculados", "CLIENT_HAS_DEPENDENCIES", 409);
-    }
 
     return ApiResponse.error(res, "Erro interno ao remover cliente", "DELETE_CLIENT_FAILED", 500);
   }
 }
 
-export { getClient, createClient, updateClient, deleteClient };
+
+export { getClient, createClient, deleteClient };

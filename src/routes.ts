@@ -1,11 +1,13 @@
 import { Router } from 'express';
-import { getClient, createClient, updateClient, deleteClient } from './Controller/Client';
+import { getClient, createClient, deleteClient } from './Controller/Client';
 import { getCategory, createCategory, updateCategory, deleteCategory } from './Controller/Category';
 import { getService, getServices, getServicesAgenda, createService, updateService, updateServiceStatus, deleteService } from './Controller/Service';
 import { getClosures, getClosureDetails, getClosureOverview, createClosure } from './Controller/Closure';
 import { register, login } from './Controller/Auth';
 import { authenticateToken } from './Middleware/auth';
 import { tenantMiddleware } from './Middleware/tenant';
+import { createPublicAppointment, getPublicAvailability, getPublicBarbershop } from './Controller/Schedulling';
+import { createUser } from './Controller/User';
 
 const router = Router();
 
@@ -13,10 +15,23 @@ const router = Router();
 router.post('/register', async (req, res) => await register(req, res));
 router.post('/login', async (req, res) => await login(req, res));
 
+// ====================== AUTO AGENDAMENTO (públicas) ======================
+
+router.get('/public/:slug', async (req, res) => await getPublicBarbershop(req,res));
+
+router.get('/public/:slug/availability', async (req, res) => await getPublicAvailability(req, res));
+
+router.post('/public/:slug/appointments', async (req, res) => await createPublicAppointment(req, res));
+
+
+// ====================== CLIENT ======================
+router.post('/user', authenticateToken, tenantMiddleware, async (req, res) => await createUser(req, res));
+
+
 // ====================== CLIENT ======================
 router.get('/client', authenticateToken, tenantMiddleware, async (req, res) => await getClient(req, res));
 router.post('/client', authenticateToken, tenantMiddleware, async (req, res) => await createClient(req, res));
-router.put('/client/:id', authenticateToken, tenantMiddleware, async (req, res) => await updateClient(req, res));
+//router.put('/client/:id', authenticateToken, tenantMiddleware, async (req, res) => await updateClient(req, res));
 router.delete('/client/:id', authenticateToken, tenantMiddleware, async (req, res) => await deleteClient(req, res));
 
 // ====================== CATEGORY ======================
