@@ -6,8 +6,9 @@ import { getClosures, getClosureDetails, getClosureOverview, createClosure } fro
 import { register, login } from './Controller/Auth';
 import { authenticateToken } from './Middleware/auth';
 import { tenantMiddleware } from './Middleware/tenant';
-import { createPublicAppointment, getPublicAvailability, getPublicBarbershop } from './Controller/Schedulling';
 import { createUser } from './Controller/User';
+import { createException, deleteException, getEffectiveDay, getWeeklySchedule, listExceptions, updateWeeklySchedule } from './Controller/Schedule';
+import { createPublicAppointment, getPublicAvailability, getPublicBarber, getPublicBarbershop } from './Controller/PublicSchedule';
 
 const router = Router();
 
@@ -17,11 +18,19 @@ router.post('/login', async (req, res) => await login(req, res));
 
 // ====================== AUTO AGENDAMENTO (públicas) ======================
 
-router.get('/public/:slug', async (req, res) => await getPublicBarbershop(req,res));
 
-router.get('/public/:slug/availability', async (req, res) => await getPublicAvailability(req, res));
+router.get ('/public/:slug',                    async (req, res) => await getPublicBarbershop(req, res));      
+router.get ('/public/:slug/barbers/:barberId',  async (req, res) => await getPublicBarber(req, res));          
+router.get ('/public/:slug/availability',       async (req, res) => await getPublicAvailability(req, res));    
+router.post('/public/:slug/appointments',       async (req, res) => await createPublicAppointment(req, res));
 
-router.post('/public/:slug/appointments', async (req, res) => await createPublicAppointment(req, res));
+// SCHEDULING
+router.get   ('/schedule/weekly',         authenticateToken, tenantMiddleware, async (req, res) => await getWeeklySchedule(req, res));
+router.put   ('/schedule/weekly',         authenticateToken, tenantMiddleware, async (req, res) => await updateWeeklySchedule(req, res));
+router.get   ('/schedule/day',            authenticateToken, tenantMiddleware, async (req, res) => await getEffectiveDay(req, res));
+router.get   ('/schedule/exceptions',     authenticateToken, tenantMiddleware, async (req, res) => await listExceptions(req, res));
+router.post  ('/schedule/exceptions',     authenticateToken, tenantMiddleware, async (req, res) => await createException(req, res));
+router.delete('/schedule/exceptions/:id', authenticateToken, tenantMiddleware, async (req, res) => await deleteException(req, res));
 
 
 // ====================== CLIENT ======================
