@@ -1,0 +1,399 @@
+// Controllers/publicController.ts  (substitui o arquivo atual das rotas públicas)
+import db from "../dbConfig/db";
+import { randomUUID } from "crypto";
+import ApiResponse from "../Utils/apiResponse";
+import { getAvailableTimes, isValidDate, isValidTime } from "../Utils/ScheduleUtils";
+
+function validatePhone(phone: string): boolean {
+  const digits = phone.replace(/\D/g, "");
+  return digits.length >= 10 && digits.length <= 11;
+}
+
+async function getBarbershopIdBySlug(slug: string): Promise<string | null> {
+  const rows: any = await db.query(
+    `SELECT barbershopid FROM barbershop WHERE barbershopslug = ? LIMIT 1`,
+    [slug]
+  );
+  return rows.length === 0 ? null : rows[0].barbershopid;
+}
+
+/** Serviço ativo que pertence a um barbeiro ativo da barbearia. */
+async function loadBookableCategory(barbershopId: string, barberId: string, categoryId: number): Promise<any | null> {
+  const rows: any = await db.query(
+    `SELECT c.categoryid, c.categoryvalue, c.categoryduration
+       FROM category c
+       JOIN users u ON u.userid = c.categoryuserid AND u.barbershopid = c.barbershopid
+      WHERE c.categoryid = ? AND c.barbershopid = ? AND c.categoryuserid = ?
+        AND c.categoryactive = 1 AND u.active = 1
+      LIMIT 1`,
+    [categoryId, barbershopId, barberId]
+  );
+  return rows.length === 0 ? null : rows[0];
+}
+
+function dbErrorResponse(res: any, err: any, message: string, code: string) {
+  console.error(message, err);
+  if (err.code === "ECONNREFUSED" || err.code === "ER_CON_COUNT_ERROR") {
+    return ApiResponse.error(res, "Erro de conexão com o banco de dados", "DB_CONNECTION_ERROR", 500);
+  }
+  return ApiResponse.error(res, message, code, 500);
+}
+
+/* ------------------------------------------------------------------------- */
+/* GET /public/:slug  ->  barbearia + cards dos barbeiros                    */
+/* ------------------------------------------------------------------------- */
+async function getPublicBarbershop(req: any, res: any) {
+  const { slug } = req.params;
+  if (!slug) return ApiResponse.error(res, "Slug da barbearia não informado", "MISSING_SLUG", 400);
+
+  try {
+    const barbershopRows: any = await db.query(
+      `SELECT barbershopid, barbershopname, barbershopslug
+         FROM barbershop WHERE barbershopslug = ? LIMIT 1`,
+      [slug]
+    );
+    if (barbershopRows.length === 0) {
+      return ApiResponse.error(res, "Barbearia não encontrada", "BARBERSHOP_NOT_FOUND", 404);
+    }
+    const barbershop = barbershopRows[0];
+
+    // Só lista barbeiros ativos que tenham jornada configurada
+    const barbers: any = await db.query(
+      `SELECT u.userid AS barberid, u.username AS barbername
+         FROM users u
+        WHERE u.barbershopid = ? AND u.active = 1
+          AND EXISTS (SELECT 1 FROM work_schedule ws WHERE ws.userid = u.userid AND ws.active = 1)
+        ORDER BY u.username`,
+      [barbershop.barbershopid]
+    );
+
+    return ApiResponse.success(res, "Dados da barbearia carregados com sucesso", {
+      barbershop,
+      barbers,
+    });
+  } catch (err: any) {
+    return dbErrorResponse(res, err, "Erro ao carregar dados da barbearia", "PUBLIC_BARBERSHOP_FAILED");
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* GET /public/:slug/barbers/:barberId -> barbeiro + serviços + dias de       */
+/* atendimento (usado depois que o cliente escolhe o card do barbeiro)       */
+/* ------------------------------------------------------------------------- */
+async function getPublicBarber(req: any, res: any) {
+  const { slug, barberId } = req.params;
+  if (!slug) return ApiResponse.error(res, "Slug da barbearia não informado", "MISSING_SLUG", 400);
+  if (!barberId) return ApiResponse.error(res, "Barbeiro é obrigatório", "MISSING_BARBER", 400);
+
+  try {
+    const barbershopId = await getBarbershopIdBySlug(slug);
+    if (!barbershopId) return ApiResponse.error(res, "Barbearia não encontrada", "BARBERSHOP_NOT_FOUND", 404);
+
+    const barberRows: any = await db.query(
+      `SELECT u.userid AS barberid, u.username AS barbername
+         FROM users u
+        WHERE u.userid = ? AND u.barbershopid = ? AND u.active = 1
+          AND EXISTS (SELECT 1 FROM work_schedule ws WHERE ws.userid = u.userid AND ws.active = 1)
+        LIMIT 1`,
+      [barberId, barbershopId]
+    );
+    if (barberRows.length === 0) {
+      return ApiResponse.error(res, "Barbeiro não encontrado", "BARBER_NOT_FOUND", 404);
+    }
+
+    const categories: any = await db.query(
+      `SELECT categoryid, categorydescription, categoryvalue, categoryduration
+         FROM category
+        WHERE barbershopid = ? AND categoryuserid = ? AND categoryactive = 1
+        ORDER BY categorydescription ASC`,
+      [barbershopId, barberId]
+    );
+
+    // Dias da semana em que o barbeiro atende (0 = domingo ... 6 = sábado),
+    // para o calendário desabilitar dias sem expediente.
+    const weekdayRows: any = await db.query(
+      `SELECT weekday FROM work_schedule
+        WHERE barbershopid = ? AND userid = ? AND active = 1
+        ORDER BY weekday`,
+      [barbershopId, barberId]
+    );
+
+    return ApiResponse.success(res, "Dados do barbeiro carregados com sucesso", {
+      barber: barberRows[0],
+      categories,
+      workingWeekdays: weekdayRows.map((r: any) => r.weekday),
+    });
+  } catch (err: any) {
+    return dbErrorResponse(res, err, "Erro ao carregar dados do barbeiro", "PUBLIC_BARBER_FAILED");
+  }
+}
+
+async function getPublicAvailability(req: any, res: any) {
+  const { slug } = req.params;
+  const date = String(req.query.date || "");
+  const barberId = String(req.query.barberId || "");
+  const categoryId = Number(req.query.categoryId);
+
+  if (!slug) return ApiResponse.error(res, "Slug da barbearia não informado", "MISSING_SLUG", 400);
+  if (!isValidDate(date)) return ApiResponse.error(res, "Data inválida", "INVALID_DATE", 400);
+  if (!barberId) return ApiResponse.error(res, "Barbeiro é obrigatório", "MISSING_BARBER", 400);
+  if (!Number.isInteger(categoryId)) return ApiResponse.error(res, "Categoria de serviço é obrigatória", "MISSING_CATEGORY", 400);
+
+  try {
+    const barbershopId = await getBarbershopIdBySlug(slug);
+    if (!barbershopId) return ApiResponse.error(res, "Barbearia não encontrada", "BARBERSHOP_NOT_FOUND", 404);
+
+    const category = await loadBookableCategory(barbershopId, barberId, categoryId);
+    if (!category) return ApiResponse.error(res, "Serviço não encontrado para este barbeiro", "CATEGORY_NOT_FOUND", 404);
+
+    const availableTimes = await getAvailableTimes(barbershopId, barberId, date, Number(category.categoryduration));
+
+    return ApiResponse.success(res, "Horários disponíveis carregados com sucesso", { date, barberId, availableTimes });
+  } catch (err: any) {
+    return dbErrorResponse(res, err, "Erro ao buscar horários disponíveis", "AVAILABILITY_FETCH_FAILED");
+  }
+}
+
+/* ------------------------------------------------------------------------- */
+/* POST /public/:slug/appointments                                            */
+/* body: { name, phone, barberId, categoryId, date, time }                    */
+/* ------------------------------------------------------------------------- */
+
+async function createPublicAppointment(req: any, res: any) {
+  const { slug } = req.params;
+
+  if (!slug) {
+    return ApiResponse.error(
+      res,
+      "Slug da barbearia não informado",
+      "MISSING_SLUG",
+      400
+    );
+  }
+
+  try {
+    const { name, phone, barberId, categoryId, date, time } = req.body;
+
+    const clientName = String(name || "").trim();
+    const clientPhone = String(phone || "").replace(/\D/g, "");
+
+    if (!clientName) {
+      return ApiResponse.error(
+        res,
+        "Nome do cliente é obrigatório",
+        "MISSING_CLIENT_NAME",
+        400
+      );
+    }
+
+    if (!validatePhone(clientPhone)) {
+      return ApiResponse.error(
+        res,
+        "Telefone inválido",
+        "INVALID_CLIENT_PHONE",
+        400
+      );
+    }
+
+    if (!barberId) {
+      return ApiResponse.error(
+        res,
+        "Barbeiro é obrigatório",
+        "MISSING_BARBER",
+        400
+      );
+    }
+
+    if (!Number.isInteger(Number(categoryId))) {
+      return ApiResponse.error(
+        res,
+        "Categoria de serviço é obrigatória",
+        "MISSING_CATEGORY",
+        400
+      );
+    }
+
+    if (!date || !isValidDate(date)) {
+      return ApiResponse.error(
+        res,
+        "Data inválida",
+        "INVALID_DATE",
+        400
+      );
+    }
+
+    if (!time || !isValidTime(time)) {
+      return ApiResponse.error(
+        res,
+        "Horário inválido",
+        "INVALID_TIME",
+        400
+      );
+    }
+
+    const barbershopId = await getBarbershopIdBySlug(slug);
+
+    if (!barbershopId) {
+      return ApiResponse.error(
+        res,
+        "Barbearia não encontrada",
+        "BARBERSHOP_NOT_FOUND",
+        404
+      );
+    }
+
+    const category = await loadBookableCategory(
+      barbershopId,
+      String(barberId),
+      Number(categoryId)
+    );
+
+    if (!category) {
+      return ApiResponse.error(
+        res,
+        "Serviço não encontrado para este barbeiro",
+        "CATEGORY_NOT_FOUND",
+        404
+      );
+    }
+
+    const duration = Number(category.categoryduration);
+
+    /* Verifica disponibilidade */
+    const available = await getAvailableTimes(
+      barbershopId,
+      String(barberId),
+      date,
+      duration
+    );
+
+    if (!available.includes(time)) {
+      return ApiResponse.error(
+        res,
+        "Este horário não está disponível",
+        "TIME_NOT_AVAILABLE",
+        409
+      );
+    }
+
+    const requestedDateTime = `${date} ${time}:00`;
+
+    /* Busca o cliente global pelo telefone */
+    const existingClient: any = await db.query(
+      `SELECT clientid
+         FROM client
+        WHERE clientphone = ?
+        LIMIT 1`,
+      [clientPhone]
+    );
+
+    let clientId: string;
+
+    if (existingClient.length > 0) {
+      clientId = existingClient[0].clientid;
+    } else {
+      clientId = randomUUID().slice(0, 30);
+
+      const createClientResult: any = await db.query(
+        `INSERT INTO client (clientid, clientname, clientphone)
+         VALUES (?, ?, ?)`,
+        [clientId, clientName, clientPhone]
+      );
+
+      if (createClientResult.affectedRows <= 0) {
+        return ApiResponse.error(
+          res,
+          "Não foi possível cadastrar o cliente",
+          "CLIENT_INSERT_FAILED",
+          500
+        );
+      }
+    }
+
+    /* Limite diário: 1 agendamento por telefone/dia na barbearia */
+    const existingAppointment: any = await db.query(
+      `SELECT s.serviceid
+         FROM service s
+        WHERE s.serviceclientid = ?
+          AND s.barbershopid = ?
+          AND s.servicedate >= ?
+          AND s.servicedate < DATE_ADD(?, INTERVAL 1 DAY)
+          AND s.servicestatus != 'cancelado'
+        LIMIT 1`,
+      [clientId, barbershopId, date, date]
+    );
+
+    if (existingAppointment.length > 0) {
+      return ApiResponse.error(
+        res,
+        "Este telefone já possui um agendamento para este dia",
+        "CLIENT_ALREADY_BOOKED_TODAY",
+        409
+      );
+    }
+
+    /* Cria ou reativa o vínculo entre cliente e barbearia */
+    await db.query(
+      `INSERT INTO barbershopclient (barbershopid, clientid, active)
+       VALUES (?, ?, 1) AS new
+       ON DUPLICATE KEY UPDATE active = 1`,
+      [barbershopId, clientId]
+    );
+
+    /* Cria o agendamento */
+    const serviceId = randomUUID().slice(0, 30);
+
+    const serviceResult: any = await db.query(
+      `INSERT INTO service
+         (serviceid, serviceclientid, serviceuserid, servicecategoryid,
+          serviceduration, servicevalue, servicedate, servicestatus, barbershopid)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'agendado', ?)`,
+      [
+        serviceId,
+        clientId,
+        barberId,
+        Number(categoryId),
+        duration,
+        category.categoryvalue,
+        requestedDateTime,
+        barbershopId
+      ]
+    );
+
+    if (serviceResult.affectedRows <= 0) {
+      return ApiResponse.error(
+        res,
+        "Não foi possível criar o agendamento",
+        "SERVICE_INSERT_FAILED",
+        500
+      );
+    }
+
+    return ApiResponse.success(
+      res,
+      "Agendamento realizado com sucesso",
+      { serviceId, barberId, date, time },
+      201
+    );
+
+  } catch (err: any) {
+    if (err.code === "ER_DUP_ENTRY") {
+      return ApiResponse.error(
+        res,
+        "Este horário não está mais disponível",
+        "TIME_ALREADY_BOOKED",
+        409
+      );
+    }
+
+    return dbErrorResponse(
+      res,
+      err,
+      "Erro interno ao criar agendamento",
+      "CREATE_PUBLIC_APPOINTMENT_FAILED"
+    );
+  }
+}
+
+
+export { getPublicBarbershop, getPublicBarber, getPublicAvailability, createPublicAppointment };

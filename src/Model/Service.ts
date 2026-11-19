@@ -2,15 +2,21 @@ class Service{
 
     private serviceid: string;
     private serviceclientid: string;
+    private serviceuserid: string;
     private servicedate: string;
     private servicecategoryid: Number;
+    private serviceduration: Number;
+    private servicevalue: Number;
     private servicestatus: string;
 
     constructor(body: Service){
         this.serviceid = body.serviceid
         this.serviceclientid = body.serviceclientid;
+        this.serviceuserid = body.serviceuserid;
         this.servicedate = body.servicedate;
         this.servicecategoryid = body.servicecategoryid;
+        this.serviceduration = body.serviceduration;
+        this.servicevalue = body.servicevalue;
         this.servicestatus = body.servicestatus;   
     }
 
@@ -22,6 +28,10 @@ class Service{
         return this.serviceclientid;
     }
 
+    getServiceUser(){
+        return this.serviceuserid;
+    }
+
     getServiceDate(){
         return this.servicedate;
     }
@@ -30,6 +40,14 @@ class Service{
         return this.servicecategoryid;
     }
     
+    getServiceDuration(){
+        return this.serviceduration;
+    }
+
+    getServiceValue(){
+        return this.servicevalue;
+    }
+
     getServiceStatus(){
         return this.servicestatus;
     }
@@ -41,6 +59,10 @@ class Service{
     setServiceClient(serviceClientId: string){
         this.serviceclientid = serviceClientId;
     }
+
+    setServiceUser(serviceUserId: string){
+        this.serviceuserid = serviceUserId;
+    }
     
     setServiceDate(serviceDate: string){
         this.servicedate = serviceDate;
@@ -48,6 +70,14 @@ class Service{
 
     setServiceCategory(serviceCategoryId: Number){
         this.servicecategoryid = serviceCategoryId;
+    }
+
+    setServiceDuration(serviceDuration: Number){
+        this.serviceduration = serviceDuration;
+    }
+    
+    setServiceValue(serviceValue: Number){
+        this.servicevalue = serviceValue;
     }
     
     setServiceStatus(serviceStatus: string){

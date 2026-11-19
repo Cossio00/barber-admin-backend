@@ -4,6 +4,7 @@ import ApiResponse from "../Utils/apiResponse";
 
 async function getCategory(req: any, res: any) {
   const barbershopid = req.user?.barbershopid;
+  const categoryuserid = req.user?.userId;
 
   if (!barbershopid) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
@@ -11,8 +12,8 @@ async function getCategory(req: any, res: any) {
 
   try {
     const rows: any = await db.query(
-      `SELECT * FROM category WHERE barbershopid = ?`, 
-      [barbershopid]
+      `SELECT * FROM category WHERE barbershopid = ? AND categoryuserid = ?`, 
+      [barbershopid, categoryuserid]
     );
 
     const categories = new Categories();
@@ -34,6 +35,8 @@ async function getCategory(req: any, res: any) {
 
 async function createCategory(req: any, res: any) {
   const barbershopid = req.user?.barbershopid;
+  const categoryuserid = req.user?.userId;
+
   if (!barbershopid) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
   }
@@ -42,13 +45,14 @@ async function createCategory(req: any, res: any) {
     const category = new Category(req.body);
 
     const sql = `
-      INSERT INTO category (categorydescription, categoryvalue, barbershopid)
-      VALUES (?, ?, ?)
+      INSERT INTO category (categorydescription, categoryvalue, categoryuserid, barbershopid)
+      VALUES (?, ?, ?, ?)
     `;
 
     const result: any = await db.query(sql, [
       category.getDescription(),
       category.getValue(),
+      categoryuserid,
       barbershopid
     ]);
 

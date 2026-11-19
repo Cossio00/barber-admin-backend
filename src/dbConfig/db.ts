@@ -5,7 +5,7 @@ const pool = createPool({
   ...config.db,
   ssl: {
     minVersion: "TLSv1.2",
-    rejectUnauthorized: true,
+    rejectUnauthorized: false,
   },
   waitForConnections: true,
   connectionLimit: 10,

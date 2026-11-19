@@ -123,7 +123,7 @@ async function login(req: any, res: any) {
 
     const rows: any = await db.query(
       `SELECT
-        us.userid, us.username, us.email, us.password_hash, us.role, us.barbershopid, bs.barbershopname
+        us.userid, us.username, us.email, us.password_hash, us.role, us.barbershopid, bs.barbershopname, bs.barbershopslug
       FROM users AS us
       INNER JOIN barbershop AS bs
       ON us.barbershopid = bs.barbershopid
@@ -148,7 +148,8 @@ async function login(req: any, res: any) {
         email: user.email,
         role: user.role,
         barbershopid: user.barbershopid,
-        barbershopname: user.barbershopname
+        barbershopname: user.barbershopname,
+        barbershopslug: user.barbershopslug
       },
       SECRET,
       { expiresIn: '7d' }
@@ -161,7 +162,8 @@ async function login(req: any, res: any) {
         email: user.email,
         role: user.role,
         barbershopid: user.barbershopid,
-        barbershopname: user.barbershopname
+        barbershopname: user.barbershopname,
+        barbershopslug: user.barbershopslug
       },
       token
     });

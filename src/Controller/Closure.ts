@@ -6,6 +6,8 @@ import { validateDateFilters, buildFilters } from "../Utils/Filters";
 
 async function getClosures(req: any, res: any) {
   const barbershopid = req.user?.barbershopid;
+  const barberid = req.user?.userId;
+
   if (!barbershopid) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
   }
@@ -16,8 +18,8 @@ async function getClosures(req: any, res: any) {
 
   try {
     const countResult: any = await db.query(
-      `SELECT COUNT(*) as total FROM closure WHERE barbershopid = ?`, 
-      [barbershopid]
+      `SELECT COUNT(*) as total FROM closure WHERE barbershopid = ? AND closureuserid = ?`, 
+      [barbershopid, barberid]
     );
 
     const totalClosures = Number(countResult[0]?.total) || 0;
@@ -25,12 +27,13 @@ async function getClosures(req: any, res: any) {
 
     const query = `
       SELECT * FROM closure 
-      WHERE barbershopid = ? 
+      WHERE barbershopid = ?
+      AND closureuserid = ?
       ORDER BY closuremonthyear DESC 
       LIMIT ${limit} OFFSET ${offset}
     `;
 
-    const rows: any = await db.query(query, [barbershopid]);
+    const rows: any = await db.query(query, [barbershopid, barberid]);
 
     const closures = new Closures();
     for (const row of rows) {
@@ -57,6 +60,7 @@ async function getClosures(req: any, res: any) {
 
 async function getClosureDetails(req: any, res: any) {
   const barbershopid = req.user?.barbershopid;
+  const barberid = req.user?.userId;
   if (!barbershopid) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
   }
@@ -67,8 +71,8 @@ async function getClosureDetails(req: any, res: any) {
     const endDate = req.query.endDate as string | undefined;
     const categoryId = req.query.categoryId as string | undefined;
 
-    const closureQuery = `SELECT closuremonthyear FROM closure WHERE closureid = ? AND barbershopid = ?`;
-    const closureResult: any = await db.query(closureQuery, [closureId, barbershopid]);
+    const closureQuery = `SELECT closuremonthyear FROM closure WHERE closureid = ? AND barbershopid = ? AND closureuserid = ?`;
+    const closureResult: any = await db.query(closureQuery, [closureId, barbershopid, barberid]);
 
     if (!closureResult || closureResult.length === 0) {
       return ApiResponse.error(res, "Fechamento não encontrado", "CLOSURE_NOT_FOUND", 404);
@@ -94,12 +98,13 @@ async function getClosureDetails(req: any, res: any) {
       WHERE DATE_FORMAT(ser.servicedate, '%Y-%m') = ?
         ${dateFilter}
         ${categoryFilter}
-        AND ser.servicestatus = 'concluido'
+        AND ser.servicestatus = 'concluido' 
         AND ser.barbershopid = ?
+        AND ser.serviceuserid = ?
       ORDER BY ser.servicedate;
     `;
 
-    const detailsResult: any = await db.query(detailsQuery, [...params, barbershopid]);
+    const detailsResult: any = await db.query(detailsQuery, [...params, barbershopid, barberid]);
 
     return ApiResponse.successList(res, {
       services: detailsResult
@@ -112,6 +117,7 @@ async function getClosureDetails(req: any, res: any) {
 
 async function getClosureOverview(req: any, res: any) {
   const barbershopid = req.user?.barbershopid;
+  const barberid = req.user?.userId;
   if (!barbershopid) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
   }
@@ -122,8 +128,8 @@ async function getClosureOverview(req: any, res: any) {
     const endDate = req.body.endDate;
     const categoryId = req.body.categoryId;
 
-    const closureQuery = `SELECT closuremonthyear FROM closure WHERE closureid = ? AND barbershopid = ?`;
-    const closureResult: any = await db.query(closureQuery, [closureId, barbershopid]);
+    const closureQuery = `SELECT closuremonthyear FROM closure WHERE closureid = ? AND barbershopid = ? AND closureuserid = ?`;
+    const closureResult: any = await db.query(closureQuery, [closureId, barbershopid, barberid]);
 
     if (!closureResult || closureResult.length === 0) {
       return ApiResponse.error(res, "Fechamento não encontrado", "CLOSURE_NOT_FOUND", 404);
@@ -148,9 +154,10 @@ async function getClosureOverview(req: any, res: any) {
         ${categoryFilter}
         AND ser.servicestatus = 'concluido'
         AND ser.barbershopid = ?
+        AND ser.serviceuserid = ?
     `;
 
-    const overviewResult: any = await db.query(overviewQuery, [...params, barbershopid]);
+    const overviewResult: any = await db.query(overviewQuery, [...params, barbershopid, barberid]);
 
     const { serviceCount, filteredTotal } = overviewResult[0] || { serviceCount: 0, filteredTotal: 0 };
     const average = serviceCount > 0 ? filteredTotal / serviceCount : 0;
@@ -167,31 +174,36 @@ async function getClosureOverview(req: any, res: any) {
   }
 }
 
-async function isPreviousMonthClosed(monthYear: string, barbershopid: number): Promise<boolean> {
-  const anyClosure: any = await db.query(
-    `SELECT COUNT(*) as total FROM closure WHERE barbershopid = ?`, 
-    [barbershopid]
-  );
+async function isPreviousMonthClosed(monthYear: string, barbershopid: string, barberid: string): Promise<boolean> {
+  const [year, month] = monthYear.split("-").map(Number);
 
-  const totalClosures = Number(anyClosure[0]?.total) || 0;
-  if (totalClosures === 0) {
-    return true;
-  }
-
-  const [year, month] = monthYear.split('-').map(Number);
   const prevDate = new Date(year, month - 2, 1);
-  const prevMonthYear = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+  const prevMonthYear = `${prevDate.getFullYear()}-${String(
+    prevDate.getMonth() + 1
+  ).padStart(2, "0")}`;
 
   const result: any = await db.query(
-    `SELECT closureid FROM closure WHERE closuremonthyear = ? AND barbershopid = ?`,
-    [prevMonthYear, barbershopid]
+    `SELECT
+       COUNT(*) AS total,
+       SUM(closuremonthyear = ?) AS previousClosed
+     FROM closure
+     WHERE barbershopid = ?
+       AND closureuserid = ?
+       AND closuremonthyear < ?`,
+    [prevMonthYear, barbershopid, barberid, monthYear]
   );
 
-  return result.length > 0;
+  const total = Number(result[0]?.total) || 0;
+
+  if (total === 0) return true;
+
+  return Number(result[0]?.previousClosed) > 0;
 }
 
 async function createClosure(req: any, res: any) {
   const barbershopid = req.user?.barbershopid;
+  const barberid = req.user?.userId;
+  
   if (!barbershopid) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
   }
@@ -209,7 +221,7 @@ async function createClosure(req: any, res: any) {
   }
 
   try {
-    const previousClosed = await isPreviousMonthClosed(monthYear, barbershopid);
+    const previousClosed = await isPreviousMonthClosed(monthYear, barbershopid, barberid);
     if (!previousClosed) {
       return ApiResponse.error(res,
         "Não é possível fechar este mês. O mês anterior ainda está aberto.",
@@ -224,8 +236,9 @@ async function createClosure(req: any, res: any) {
       WHERE DATE_FORMAT(servicedate, '%Y-%m') = ?
         AND servicestatus != 'concluido'
         AND barbershopid = ?
+        AND serviceuserid = ?
     `;
-    const pendingResult: any = await db.query(pendingQuery, [monthYear, barbershopid]);
+    const pendingResult: any = await db.query(pendingQuery, [monthYear, barbershopid, barberid]);
     const pendingCount = pendingResult[0]?.pending || 0;
 
     if (pendingCount > 0) {
@@ -243,18 +256,19 @@ async function createClosure(req: any, res: any) {
       WHERE DATE_FORMAT(ser.servicedate, '%Y-%m') = ?
         AND ser.servicestatus = 'concluido'
         AND ser.barbershopid = ?
+        AND ser.serviceuserid = ?
     `;
-    const totalResult: any = await db.query(totalQuery, [monthYear, barbershopid]);
+    const totalResult: any = await db.query(totalQuery, [monthYear, barbershopid, barberid]);
     const totalCalculated = totalResult[0]?.billing || 0;
 
     const closureId = randomUUID().slice(0, 30);
 
     const insertQuery = `
-      INSERT INTO closure (closureid, closuremonthyear, closureclosed_at, closuretotalcalculated, barbershopid)
-      VALUES (?, ?, NOW(), ?, ?)
+      INSERT INTO closure (closureid, closuremonthyear, closureclosed_at, closuretotalcalculated, closureuserid, barbershopid)
+      VALUES (?, ?, NOW(), ?, ?, ?)
     `;
 
-    await db.query(insertQuery, [closureId, monthYear, totalCalculated, barbershopid]);
+    await db.query(insertQuery, [closureId, monthYear, totalCalculated, barberid, barbershopid]);
 
     return ApiResponse.success(res,
       "Mês fechado com sucesso!",
