@@ -3,62 +3,106 @@ import { randomUUID } from 'crypto';
 import { User } from '../Model/User';
 import ApiResponse from '../Utils/apiResponse';
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
-import dotenv from 'dotenv';
-dotenv.config();
 
-const JWT_SECRET = process.env.JWT_SECRET
+// ======================================================
+// AUXILIAR: Verificação de proprietário
+// ======================================================
 
-if (!JWT_SECRET) {
-  process.exit(1);
-}
+const isOwner = (req: any) => req.user?.role === 'owner';
 
-const SECRET: string = JWT_SECRET;
+// ======================================================
+// 1. CADASTRAR BARBEIRO
+// ======================================================
 
-async function createUser(req: any, res: any) {
+async function createBarber(req: any, res: any) {
   try {
     const barbershopid = req.user?.barbershopid;
-    const currentUserRole = req.user?.role;
 
-    if (!barbershopid) {
-      return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
+    if (!isOwner(req)) {
+      return ApiResponse.error(
+        res,
+        "Apenas o proprietário pode cadastrar barbeiros",
+        "FORBIDDEN",
+        403
+      );
     }
 
-    if (currentUserRole !== 'owner') {
-      return ApiResponse.error(res, "Apenas o proprietário pode cadastrar barbeiros", "FORBIDDEN", 403);
+    if (!barbershopid) {
+      return ApiResponse.error(
+        res,
+        "Barbearia não identificada",
+        "MISSING_BARBERSHOP_ID",
+        401
+      );
     }
 
     const { username, email, password, phone } = req.body;
 
-    if (!username || !email || !password) {
-      return ApiResponse.error(res, "Nome, email e senha são obrigatórios", "MISSING_FIELDS", 400);
+    if (
+      typeof username !== 'string' ||
+      !username.trim() ||
+      typeof email !== 'string' ||
+      !email.trim() ||
+      typeof password !== 'string' ||
+      !password
+    ) {
+      return ApiResponse.error(
+        res,
+        "Nome, email e senha são obrigatórios",
+        "MISSING_FIELDS",
+        400
+      );
     }
 
+    if (password.length < 8) {
+      return ApiResponse.error(
+        res,
+        "A senha deve possuir pelo menos 8 caracteres",
+        "INVALID_PASSWORD",
+        400
+      );
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedUsername = username.trim();
+
     const existingUser: any = await db.query(
-      "SELECT email FROM users WHERE email = ?",
-      [email]
+      "SELECT userid FROM users WHERE email = ?",
+      [normalizedEmail]
     );
 
     if (existingUser.length > 0) {
-      return ApiResponse.error(res, "Este email já está cadastrado", "EMAIL_ALREADY_EXISTS", 409);
+      return ApiResponse.error(
+        res,
+        "Este email já está cadastrado",
+        "EMAIL_ALREADY_EXISTS",
+        409
+      );
     }
 
     const userId = randomUUID().slice(0, 30);
-    const saltRounds = 10;
-    const passwordHash = await bcrypt.hash(password, saltRounds);
+    const passwordHash = await bcrypt.hash(password, 10);
 
     const user = new User({
       userid: userId,
-      username,
-      email,
+      username: normalizedUsername,
+      email: normalizedEmail,
       password_hash: passwordHash,
-      phone,
+      phone: phone?.trim() || null,
       role: 'barber',
       barbershopid
     });
 
     const userSql = `
-      INSERT INTO users (userid, username, email, password_hash, phone, role, barbershopid)
+      INSERT INTO users (
+        userid,
+        username,
+        email,
+        password_hash,
+        phone,
+        role,
+        barbershopid
+      )
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `;
 
@@ -73,22 +117,434 @@ async function createUser(req: any, res: any) {
     ]);
 
     if (result.affectedRows > 0) {
-      return ApiResponse.success(res, "Barbeiro cadastrado com sucesso!", {
-        user: {
-          userid: userId,
-          username,
-          email,
-          role: 'barber',
-          phone: phone || null
-        }
-      }, 201);
+      return ApiResponse.success(
+        res,
+        "Barbeiro cadastrado com sucesso!",
+        {
+          user: {
+            userid: userId,
+            username: normalizedUsername,
+            email: normalizedEmail,
+            phone: phone?.trim() || null,
+            role: 'barber',
+            active: 1
+          }
+        },
+        201
+      );
     }
 
-    return ApiResponse.error(res, "Não foi possível criar o barbeiro", "CREATE_FAILED", 500);
+    return ApiResponse.error(
+      res,
+      "Não foi possível criar o barbeiro",
+      "CREATE_FAILED",
+      500
+    );
+
   } catch (err: any) {
     console.error('Error creating barber:', err);
-    return ApiResponse.error(res, "Erro interno ao cadastrar barbeiro", "CREATE_USER_FAILED", 500);
+
+    if (err.code === 'ER_DUP_ENTRY') {
+      return ApiResponse.error(
+        res,
+        "Este email já está cadastrado",
+        "EMAIL_ALREADY_EXISTS",
+        409
+      );
+    }
+
+    return ApiResponse.error(
+      res,
+      "Erro interno ao cadastrar barbeiro",
+      "CREATE_USER_FAILED",
+      500
+    );
   }
 }
 
-export { createUser };
+// ======================================================
+// 2. LISTAR BARBEIROS DA BARBEARIA
+// ======================================================
+
+async function listBarbers(req: any, res: any) {
+  try {
+    if (!isOwner(req)) {
+      return ApiResponse.error(
+        res,
+        "Apenas o proprietário pode visualizar os barbeiros",
+        "FORBIDDEN",
+        403
+      );
+    }
+
+    const barbershopid = req.user?.barbershopid;
+
+    if (!barbershopid) {
+      return ApiResponse.error(
+        res,
+        "Barbearia não identificada",
+        "MISSING_BARBERSHOP_ID",
+        401
+      );
+    }
+
+    const sql = `
+      SELECT
+        userid,
+        username,
+        email,
+        phone,
+        role,
+        active,
+        created_at,
+        updated_at
+      FROM users
+      WHERE barbershopid = ?
+        AND role = 'barber'
+      ORDER BY username ASC
+    `;
+
+    const barbers: any = await db.query(sql, [barbershopid]);
+
+    return ApiResponse.success(
+      res,
+      "Barbeiros listados com sucesso!",
+      {
+        barbers,
+        total: barbers.length
+      },
+      200
+    );
+
+  } catch (err: any) {
+    console.error('Error listing barbers:', err);
+
+    return ApiResponse.error(
+      res,
+      "Erro interno ao listar barbeiros",
+      "LIST_BARBERS_FAILED",
+      500
+    );
+  }
+}
+
+// ======================================================
+// 3. EDITAR BARBEIRO
+// ======================================================
+
+async function updateBarber(req: any, res: any) {
+  try {
+    if (!isOwner(req)) {
+      return ApiResponse.error(
+        res,
+        "Apenas o proprietário pode editar barbeiros",
+        "FORBIDDEN",
+        403
+      );
+    }
+
+    const barbershopid = req.user?.barbershopid;
+    const { id } = req.params;
+
+    if (!barbershopid) {
+      return ApiResponse.error(
+        res,
+        "Barbearia não identificada",
+        "MISSING_BARBERSHOP_ID",
+        401
+      );
+    }
+
+    if (!id) {
+      return ApiResponse.error(
+        res,
+        "Identificador do barbeiro não informado",
+        "MISSING_USER_ID",
+        400
+      );
+    }
+
+    const { username, email, phone } = req.body;
+
+    // Verifica se o barbeiro pertence à barbearia
+    const existingBarber: any = await db.query(
+      `
+        SELECT userid
+        FROM users
+        WHERE userid = ?
+          AND barbershopid = ?
+          AND role = 'barber'
+        LIMIT 1
+      `,
+      [id, barbershopid]
+    );
+
+    if (existingBarber.length === 0) {
+      return ApiResponse.error(
+        res,
+        "Barbeiro não encontrado",
+        "BARBER_NOT_FOUND",
+        404
+      );
+    }
+
+    // Montagem dinâmica dos campos que serão atualizados
+    const fields: string[] = [];
+    const values: any[] = [];
+
+    if (username !== undefined) {
+      if (typeof username !== 'string' || !username.trim()) {
+        return ApiResponse.error(
+          res,
+          "Nome inválido",
+          "INVALID_USERNAME",
+          400
+        );
+      }
+
+      fields.push("username = ?");
+      values.push(username.trim());
+    }
+
+    if (email !== undefined) {
+      if (
+        typeof email !== 'string' ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+      ) {
+        return ApiResponse.error(
+          res,
+          "Email inválido",
+          "INVALID_EMAIL",
+          400
+        );
+      }
+
+      const normalizedEmail = email.trim().toLowerCase();
+
+      const emailInUse: any = await db.query(
+        `
+          SELECT userid
+          FROM users
+          WHERE email = ?
+            AND userid <> ?
+          LIMIT 1
+        `,
+        [normalizedEmail, id]
+      );
+
+      if (emailInUse.length > 0) {
+        return ApiResponse.error(
+          res,
+          "Este email já está sendo utilizado",
+          "EMAIL_ALREADY_EXISTS",
+          409
+        );
+      }
+
+      fields.push("email = ?");
+      values.push(normalizedEmail);
+    }
+
+    if (phone !== undefined) {
+      if (phone !== null && typeof phone !== 'string') {
+        return ApiResponse.error(
+          res,
+          "Telefone inválido",
+          "INVALID_PHONE",
+          400
+        );
+      }
+
+      fields.push("phone = ?");
+      values.push(phone?.trim() || null);
+    }
+
+    if (fields.length === 0) {
+      return ApiResponse.error(
+        res,
+        "Nenhum campo válido foi informado para atualização",
+        "NO_FIELDS_TO_UPDATE",
+        400
+      );
+    }
+
+    values.push(id, barbershopid);
+
+    const updateSql = `
+      UPDATE users
+      SET ${fields.join(", ")},
+          updated_at = CURRENT_TIMESTAMP
+      WHERE userid = ?
+        AND barbershopid = ?
+        AND role = 'barber'
+    `;
+
+    await db.query(updateSql, values);
+
+    return ApiResponse.success(
+      res,
+      "Barbeiro atualizado com sucesso!",
+      {
+        userid: id
+      },
+      200
+    );
+
+  } catch (err: any) {
+    console.error('Error updating barber:', err);
+
+    if (err.code === 'ER_DUP_ENTRY') {
+      return ApiResponse.error(
+        res,
+        "Este email já está sendo utilizado",
+        "EMAIL_ALREADY_EXISTS",
+        409
+      );
+    }
+
+    return ApiResponse.error(
+      res,
+      "Erro interno ao atualizar barbeiro",
+      "UPDATE_BARBER_FAILED",
+      500
+    );
+  }
+}
+
+
+async function deactivateBarber(req: any, res: any) {
+  try {
+    if (!isOwner(req)) {
+      return ApiResponse.error(
+        res,
+        "Apenas o proprietário pode desativar barbeiros",
+        "FORBIDDEN",
+        403
+      );
+    }
+
+    const barbershopid = req.user?.barbershopid;
+    const { id } = req.params;
+
+    if (!barbershopid) {
+      return ApiResponse.error(
+        res,
+        "Barbearia não identificada",
+        "MISSING_BARBERSHOP_ID",
+        401
+      );
+    }
+
+    const result: any = await db.query(
+      `
+        UPDATE users
+        SET active = 0,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE userid = ?
+          AND barbershopid = ?
+          AND role = 'barber'
+          AND active = 1
+      `,
+      [id, barbershopid]
+    );
+
+    if (result.affectedRows === 0) {
+      return ApiResponse.error(
+        res,
+        "Barbeiro não encontrado ou já desativado",
+        "BARBER_NOT_FOUND_OR_INACTIVE",
+        404
+      );
+    }
+
+    return ApiResponse.success(
+      res,
+      "Barbeiro desativado com sucesso!",
+      { userid: id, active: 0 },
+      200
+    );
+
+  } catch (err: any) {
+    console.error("Error deactivating barber:", err);
+
+    return ApiResponse.error(
+      res,
+      "Erro interno ao desativar barbeiro",
+      "DEACTIVATE_BARBER_FAILED",
+      500
+    );
+  }
+}
+
+async function reactivateBarber(req: any, res: any) {
+  try {
+    if (!isOwner(req)) {
+      return ApiResponse.error(
+        res,
+        "Apenas o proprietário pode reativar barbeiros",
+        "FORBIDDEN",
+        403
+      );
+    }
+
+    const barbershopid = req.user?.barbershopid;
+    const { id } = req.params;
+
+    if (!barbershopid) {
+      return ApiResponse.error(
+        res,
+        "Barbearia não identificada",
+        "MISSING_BARBERSHOP_ID",
+        401
+      );
+    }
+
+    const result: any = await db.query(
+      `
+        UPDATE users
+        SET active = 1,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE userid = ?
+          AND barbershopid = ?
+          AND role = 'barber'
+          AND active = 0
+      `,
+      [id, barbershopid]
+    );
+
+    if (result.affectedRows === 0) {
+      return ApiResponse.error(
+        res,
+        "Barbeiro não encontrado ou já ativo",
+        "BARBER_NOT_FOUND_OR_ACTIVE",
+        404
+      );
+    }
+
+    return ApiResponse.success(
+      res,
+      "Barbeiro reativado com sucesso!",
+      { userid: id, active: 1 },
+      200
+    );
+
+  } catch (err: any) {
+    console.error("Error reactivating barber:", err);
+
+    return ApiResponse.error(
+      res,
+      "Erro interno ao reativar barbeiro",
+      "REACTIVATE_BARBER_FAILED",
+      500
+    );
+  }
+}
+
+
+export {
+  createBarber,
+  listBarbers,
+  updateBarber,
+  deactivateBarber,
+  reactivateBarber
+};
