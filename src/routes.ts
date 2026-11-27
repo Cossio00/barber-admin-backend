@@ -6,7 +6,7 @@ import { getClosures, getClosureDetails, getClosureOverview, createClosure } fro
 import { register, login } from './Controller/Auth';
 import { authenticateToken } from './Middleware/auth';
 import { tenantMiddleware } from './Middleware/tenant';
-import { createUser } from './Controller/User';
+import { createBarber, deactivateBarber, listBarbers, reactivateBarber, updateBarber } from './Controller/User';
 import { createException, deleteException, getEffectiveDay, getWeeklySchedule, listExceptions, updateWeeklySchedule } from './Controller/Schedule';
 import { createPublicAppointment, getPublicAvailability, getPublicBarber, getPublicBarbershop } from './Controller/PublicSchedule';
 
@@ -33,9 +33,12 @@ router.post  ('/schedule/exceptions',     authenticateToken, tenantMiddleware, a
 router.delete('/schedule/exceptions/:id', authenticateToken, tenantMiddleware, async (req, res) => await deleteException(req, res));
 
 
-// ====================== CLIENT ======================
-router.post('/user', authenticateToken, tenantMiddleware, async (req, res) => await createUser(req, res));
-
+// ====================== BARBER ======================
+router.post('/barber', authenticateToken, tenantMiddleware, async (req, res) => await createBarber(req, res));
+router.get('/barber', authenticateToken, tenantMiddleware, async (req, res) => await listBarbers(req, res));
+router.put('/barber/:id', authenticateToken, tenantMiddleware, async (req, res) => await updateBarber(req, res));
+router.patch('/barber/:id/deactivate', authenticateToken, tenantMiddleware, async (req, res) => await deactivateBarber(req, res));
+router.patch('/barber/:id/reactivate', authenticateToken, tenantMiddleware, async (req, res) => await reactivateBarber(req, res));
 
 // ====================== CLIENT ======================
 router.get('/client', authenticateToken, tenantMiddleware, async (req, res) => await getClient(req, res));
@@ -48,6 +51,12 @@ router.get('/category', authenticateToken, tenantMiddleware, async (req, res) =>
 router.post('/category', authenticateToken, tenantMiddleware, async (req, res) => await createCategory(req, res));
 router.put('/category/:id', authenticateToken, tenantMiddleware, async (req, res) => await updateCategory(req, res));
 router.delete('/category/:id', authenticateToken, tenantMiddleware, async (req, res) => await deleteCategory(req, res));
+
+// ====================== ADMIN ======================
+
+router.get('/barbers', authenticateToken, tenantMiddleware, async (req, res) => {});    //Obter lista de barbeiros
+router.post('/barbers', authenticateToken, tenantMiddleware, async (req, res) => {});   //Cadastrar barbeiro
+router.put('/barbers/:id', authenticateToken, tenantMiddleware, async (req, res) => {});    //Atualizar barbeiro
 
 // ====================== SERVICE ======================
 router.get('/service-agenda/:id', authenticateToken, tenantMiddleware, async (req, res) => await getService(req, res));
