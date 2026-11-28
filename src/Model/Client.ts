@@ -3,11 +3,15 @@ class Client{
     private clientid: string;
     private clientname: string;
     private clientphone: string;
+    private clientcpf: string | null;
+    private clientemail: string | null;
 
-    constructor(body: Client){
+    constructor(body: any){
         this.clientid = body.clientid;
         this.clientname = body.clientname;
         this.clientphone = body.clientphone;
+        this.clientcpf = body.clientcpf ?? null;
+        this.clientemail = body.clientemail ?? null;
     }
 
     getId(){
@@ -22,6 +26,14 @@ class Client{
         return this.clientphone;
     }
 
+    getCpf(){
+        return this.clientcpf;
+    }
+
+    getEmail(){
+        return this.clientemail;
+    }
+
     setId(id: string){
         this.clientid = id;
     }
@@ -32,6 +44,14 @@ class Client{
 
     setPhone(phone: string){
         this.clientphone = phone;
+    }
+
+    setCpf(cpf: string | null){
+        this.clientcpf = cpf;
+    }
+
+    setEmail(email: string | null){
+        this.clientemail = email;
     }
 }
 
