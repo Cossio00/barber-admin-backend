@@ -2,17 +2,39 @@ import db from '../dbConfig/db';
 import { randomUUID } from 'crypto';
 import { Client, Clients } from '../Model/Client';
 import ApiResponse from '../Utils/apiResponse';
+import { isBlank, isValidCpf, isValidEmail, isValidPhone, normalizeEmail, onlyDigits } from '../Utils/Validators';
 
+/**
+ * Valida os dados do cliente e normaliza no próprio objeto:
+ * telefone e CPF só com dígitos, email em minúsculas, campos opcionais vazios como null.
+ */
 function validateClientData(client: Client): { isValid: boolean; errorMessage?: string; errorTag?: string } {
-  const name = client.getName()?.trim();
-  const phone = client.getPhone()?.trim();
+  const name = String(client.getName() ?? "").trim();
+  const phone = client.getPhone();
+  const cpf = client.getCpf();
+  const email = client.getEmail();
 
-  if (!name || name.length === 0) {
+  if (!name) {
     return { isValid: false, errorMessage: "Nome do cliente é obrigatório", errorTag: "MISSING_CLIENT_NAME" };
   }
-  if (!phone || phone.length === 0) {
+  if (isBlank(phone)) {
     return { isValid: false, errorMessage: "Telefone do cliente é obrigatório", errorTag: "MISSING_CLIENT_PHONE" };
   }
+  if (!isValidPhone(phone)) {
+    return { isValid: false, errorMessage: "Telefone inválido", errorTag: "INVALID_CLIENT_PHONE" };
+  }
+  if (!isBlank(cpf) && !isValidCpf(cpf)) {
+    return { isValid: false, errorMessage: "CPF inválido", errorTag: "INVALID_CLIENT_CPF" };
+  }
+  if (!isBlank(email) && !isValidEmail(email)) {
+    return { isValid: false, errorMessage: "Email inválido", errorTag: "INVALID_CLIENT_EMAIL" };
+  }
+
+  client.setName(name);
+  client.setPhone(onlyDigits(phone));
+  client.setCpf(isBlank(cpf) ? null : onlyDigits(cpf));
+  client.setEmail(isBlank(email) ? null : normalizeEmail(email));
+
   return { isValid: true };
 }
 
@@ -81,6 +103,17 @@ async function createClient(req: any, res: any) {
 
     let clientID: string;
 
+    if (client.getCpf()) {
+      const cpfOwner: any = await db.query(
+        `SELECT clientid FROM client WHERE clientcpf = ? LIMIT 1`,
+        [client.getCpf()]
+      );
+
+      if (cpfOwner.length > 0 && cpfOwner[0].clientid !== existingClient[0]?.clientid) {
+        return ApiResponse.error(res, "CPF já cadastrado para outro cliente", "CPF_ALREADY_EXISTS", 409);
+      }
+    }
+
     if (existingClient.length > 0) {
       clientID = existingClient[0].clientid;
 
@@ -89,12 +122,14 @@ async function createClient(req: any, res: any) {
       clientID = randomUUID().slice(0, 30);
 
       const insertClient: any = await db.query(
-        `INSERT INTO client (clientid, clientname, clientphone)
-         VALUES (?, ?, ?)`,
+        `INSERT INTO client (clientid, clientname, clientphone, clientcpf, clientemail)
+         VALUES (?, ?, ?, ?, ?)`,
         [
           clientID,
           client.getName(),
-          client.getPhone()
+          client.getPhone(),
+          client.getCpf(),
+          client.getEmail()
         ]
       );
 
@@ -140,6 +175,9 @@ async function createClient(req: any, res: any) {
     console.error('Error creating client:', err);
 
     if (err.code === 'ER_DUP_ENTRY') {
+      if (String(err.sqlMessage || '').includes('uq_client_cpf')) {
+        return ApiResponse.error(res, "CPF já cadastrado para outro cliente", "CPF_ALREADY_EXISTS", 409);
+      }
       return ApiResponse.error(res, "Cliente já cadastrado", "DUPLICATE_CLIENT_ENTRY", 409);
     }
 

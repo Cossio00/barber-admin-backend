@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { User } from '../Model/User';
 import ApiResponse from '../Utils/apiResponse';
 import bcrypt from 'bcrypt';
+import { isBlank, isValidEmail, isValidPhone, normalizeEmail, onlyDigits } from '../Utils/Validators';
 
 // ======================================================
 // AUXILIAR: Verificação de proprietário
@@ -63,8 +64,27 @@ async function createBarber(req: any, res: any) {
       );
     }
 
-    const normalizedEmail = email.trim().toLowerCase();
+    if (!isValidEmail(email)) {
+      return ApiResponse.error(
+        res,
+        "Email inválido",
+        "INVALID_EMAIL",
+        400
+      );
+    }
+
+    if (!isBlank(phone) && !isValidPhone(phone)) {
+      return ApiResponse.error(
+        res,
+        "Telefone inválido",
+        "INVALID_PHONE",
+        400
+      );
+    }
+
+    const normalizedEmail = normalizeEmail(email);
     const normalizedUsername = username.trim();
+    const normalizedPhone = isBlank(phone) ? null : onlyDigits(phone);
 
     const existingUser: any = await db.query(
       "SELECT userid FROM users WHERE email = ?",
@@ -88,7 +108,7 @@ async function createBarber(req: any, res: any) {
       username: normalizedUsername,
       email: normalizedEmail,
       password_hash: passwordHash,
-      phone: phone?.trim() || null,
+      phone: normalizedPhone,
       role: 'barber',
       barbershopid
     });
@@ -125,7 +145,7 @@ async function createBarber(req: any, res: any) {
             userid: userId,
             username: normalizedUsername,
             email: normalizedEmail,
-            phone: phone?.trim() || null,
+            phone: normalizedPhone,
             role: 'barber',
             active: 1
           }
@@ -308,8 +328,7 @@ async function updateBarber(req: any, res: any) {
 
     if (email !== undefined) {
       if (
-        typeof email !== 'string' ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+        !isValidEmail(email)
       ) {
         return ApiResponse.error(
           res,
@@ -319,7 +338,7 @@ async function updateBarber(req: any, res: any) {
         );
       }
 
-      const normalizedEmail = email.trim().toLowerCase();
+      const normalizedEmail = normalizeEmail(email);
 
       const emailInUse: any = await db.query(
         `
@@ -346,7 +365,7 @@ async function updateBarber(req: any, res: any) {
     }
 
     if (phone !== undefined) {
-      if (phone !== null && typeof phone !== 'string') {
+      if (!isBlank(phone) && (typeof phone !== 'string' || !isValidPhone(phone))) {
         return ApiResponse.error(
           res,
           "Telefone inválido",
@@ -356,7 +375,7 @@ async function updateBarber(req: any, res: any) {
       }
 
       fields.push("phone = ?");
-      values.push(phone?.trim() || null);
+      values.push(isBlank(phone) ? null : onlyDigits(phone));
     }
 
     if (fields.length === 0) {
