@@ -18,4 +18,41 @@ async function query(sql: string, params: any[] = []) {
   return results;
 }
 
-export default { query };
+/** Conexão exposta dentro de uma transação: mesma assinatura do `query` global. */
+export type TransactionClient = {
+  query: (sql: string, params?: any[]) => Promise<any>;
+};
+
+/**
+ * Executa `fn` dentro de uma transação.
+ * Faz commit se `fn` terminar sem erro e rollback se lançar qualquer exceção
+ * (a exceção é relançada). A conexão é sempre devolvida ao pool.
+ */
+async function transaction<T>(fn: (tx: TransactionClient) => Promise<T>): Promise<T> {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const tx: TransactionClient = {
+      query: async (sql: string, params: any[] = []) => {
+        const [results] = await conn.execute(sql, params);
+        return results;
+      },
+    };
+
+    const result = await fn(tx);
+    await conn.commit();
+    return result;
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch (rollbackErr) {
+      console.error("Erro ao fazer rollback da transação:", rollbackErr);
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+export default { query, transaction };
