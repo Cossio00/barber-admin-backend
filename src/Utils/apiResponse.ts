@@ -16,11 +16,12 @@ export class ApiResponse {
     });
   }
 
-  static error(res: any, message: string, errorCode?: string, statusCode = 400) {
+  static error(res: any, message: string, errorCode?: string, statusCode = 400, data: any = null) {
     return res.status(statusCode).json({
       success: false,
       message,
-      error: errorCode || message.toUpperCase().replace(/ /g, '_')
+      error: errorCode || message.toUpperCase().replace(/ /g, '_'),
+      ...(data && { data })
     });
   }
 }

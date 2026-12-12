@@ -3,7 +3,6 @@
  * Referência: https://docs.asaas.com/reference
  */
 
-export type AsaasCycle = 'MONTHLY' | 'YEARLY';
 
 export type AsaasErrorItem = { code: string; description: string };
 
@@ -42,43 +41,6 @@ export type CreateCustomerInput = {
 
 export type UpdateCustomerInput = Partial<Omit<CreateCustomerInput, 'externalReference'>> & {
   externalReference?: string;
-};
-
-/* -------------------------------- Subscription ------------------------------- */
-
-export type AsaasSubscriptionStatus = 'ACTIVE' | 'INACTIVE' | 'EXPIRED';
-
-export type AsaasSubscription = {
-  id: string;
-  customer: string;
-  value: number;
-  nextDueDate: string;
-  cycle: AsaasCycle;
-  billingType: string;
-  description: string | null;
-  status: AsaasSubscriptionStatus;
-  externalReference: string | null;
-  deleted: boolean;
-};
-
-export type CreateSubscriptionInput = {
-  customer: string;
-  value: number;
-  cycle: AsaasCycle;
-  /** "YYYY-MM-DD" */
-  nextDueDate: string;
-  description?: string;
-  /** subscriptionid: correlaciona a assinatura do Asaas com a do sistema. */
-  externalReference: string;
-};
-
-export type UpdateSubscriptionInput = {
-  value?: number;
-  cycle?: AsaasCycle;
-  /** "YYYY-MM-DD" */
-  nextDueDate?: string;
-  /** Aplica o novo valor também às cobranças já geradas e ainda não pagas. */
-  updatePendingPayments?: boolean;
 };
 
 export type DeleteResult = { id: string; deleted: boolean };

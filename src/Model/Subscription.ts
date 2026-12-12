@@ -39,7 +39,6 @@ class Subscription {
     private pending_planid: string | null;
     private pending_cycle: BillingCycle | null;
     private asaas_customer_id: string | null;
-    private asaas_subscription_id: string | null;
 
     constructor(body: any) {
         this.subscriptionid = body.subscriptionid;
@@ -64,7 +63,6 @@ class Subscription {
         this.pending_planid = body.pending_planid ?? null;
         this.pending_cycle = body.pending_cycle ?? null;
         this.asaas_customer_id = body.asaas_customer_id ?? null;
-        this.asaas_subscription_id = body.asaas_subscription_id ?? null;
     }
 
     getSubscriptionId() { return this.subscriptionid; }
@@ -87,7 +85,6 @@ class Subscription {
     getPendingPlanId() { return this.pending_planid; }
     getPendingCycle() { return this.pending_cycle; }
     getAsaasCustomerId() { return this.asaas_customer_id; }
-    getAsaasSubscriptionId() { return this.asaas_subscription_id; }
 
     /** Nível de acesso da barbearia (full / read_only). */
     getAccessLevel(now?: string): AccessLevel {
@@ -114,7 +111,6 @@ class Subscription {
     setPendingPlanId(id: string | null) { this.pending_planid = id; }
     setPendingCycle(cycle: BillingCycle | null) { this.pending_cycle = cycle; }
     setAsaasCustomerId(id: string | null) { this.asaas_customer_id = id; }
-    setAsaasSubscriptionId(id: string | null) { this.asaas_subscription_id = id; }
 }
 
 export { Subscription };

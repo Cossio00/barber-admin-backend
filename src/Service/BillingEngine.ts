@@ -35,6 +35,11 @@ export type ChargeOutcome = {
   invoiceStatus: string;
 };
 
+export type ChargeOptions = {
+  /** IP de quem está na tela (checkout). Sem ele, usa o IP do embarque do cartão (cobranças automáticas). */
+  remoteIp?: string | null;
+};
+
 type InvoiceContext = { invoice: Invoice; subscriptionid: string; barbershopid: string; customerId: string | null };
 
 const DEFAULT_REFUSAL_MESSAGE = "Pagamento não autorizado. Verifique os dados do cartão ou use outro cartão.";
@@ -59,11 +64,11 @@ export class BillingEngine {
   constructor(private readonly gateway: PaymentGateway = paymentGateway) {}
 
   /** Cobra a fatura em aberto no cartão ativo da barbearia. Gera exatamente uma remessa. */
-  async charge(paymentid: string, origin: AttemptOriginType): Promise<ChargeOutcome> {
+  async charge(paymentid: string, origin: AttemptOriginType, options: ChargeOptions = {}): Promise<ChargeOutcome> {
     if (!this.gateway.isConfigured()) {
       throw new BillingError(503, "PAYMENT_NOT_CONFIGURED", "Integração de pagamento não configurada.");
     }
-    const locked = await db.withLock(`charge:${paymentid}`, 0, () => this.chargeLocked(paymentid, origin));
+    const locked = await db.withLock(`charge:${paymentid}`, 0, () => this.chargeLocked(paymentid, origin, options));
     if (!locked.acquired) {
       throw new BillingError(409, "CHARGE_IN_PROGRESS", "Já existe uma cobrança desta fatura em andamento.");
     }
@@ -86,7 +91,7 @@ export class BillingEngine {
 
   /* ----------------------------------------------------------------------- */
 
-  private async chargeLocked(paymentid: string, origin: AttemptOriginType): Promise<ChargeOutcome> {
+  private async chargeLocked(paymentid: string, origin: AttemptOriginType, options: ChargeOptions): Promise<ChargeOutcome> {
     let ctx = await this.loadInvoice(paymentid);
     try {
       if (!ctx.invoice.isOpen()) {
@@ -123,6 +128,7 @@ export class BillingEngine {
         dueDate: billingDate(),
         description: describe(ctx.invoice),
         externalReference: "",
+        remoteIp: options.remoteIp || card.getRemoteIp(),
       };
       const attempt = await this.openAttempt(ctx.invoice, origin, card, request);
       request.externalReference = attempt.getAttemptId();
@@ -134,7 +140,6 @@ export class BillingEngine {
         payment = await this.gateway.createCardPayment({
           ...request,
           creditCardToken: card.getAsaasCardToken()!,
-          remoteIp: card.getRemoteIp(),
         });
       } catch (err) {
         if (!(err instanceof AsaasError)) throw err;
