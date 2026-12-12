@@ -121,6 +121,7 @@ async function getSubscriptionDetails(barbershopid: string) {
     active_professionals: activeProfessionals,
     trial_ends_at: sub.getTrialEndsAt(),
     current_period_end: sub.getCurrentPeriodEnd(),
+    sale_date: sub.getSaleDate(),
     cancel_at_period_end: sub.getCancelAtPeriodEnd() === 1,
     pending_plan: pendingPlan && {
       planid: pendingPlan.planid,

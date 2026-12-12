@@ -51,6 +51,17 @@ describe('trial e status da assinatura', () => {
     });
   });
 
+  it('card 06: GET /subscription devolve sale_date (nulo até a 1ª venda)', async () => {
+    const owner = await registerOwner('t-sale');
+    let res = await api().get('/subscription').set(auth(owner.token));
+    expect(res.body.data).toHaveProperty('sale_date', null);
+    await updateSubscription(owner.barbershopid, `sale_date = '2026-12-12 10:00:00'`);
+    const { invalidateSubscriptionCache } = await import('../../src/Service/SubscriptionService');
+    invalidateSubscriptionCache(owner.barbershopid);
+    res = await api().get('/subscription').set(auth(owner.token));
+    expect(res.body.data.sale_date).toBe('2026-12-12 10:00:00');
+  });
+
   it('CT05: trial vencido -> read_only e 0 dias', async () => {
     const owner = await registerOwner('t-ct05');
     await updateSubscription(owner.barbershopid, `trial_ends_at = CONCAT(DATE_SUB(CURDATE(), INTERVAL 1 DAY), ' 23:59:59')`);

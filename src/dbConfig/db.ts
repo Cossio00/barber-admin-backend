@@ -1,6 +1,19 @@
 import { createPool } from "mysql2/promise";
 import config from "./configDB";
 
+/**
+ * Com `dateStrings: true`, o protocolo binário do mysql2 (usado pelo `execute`) devolve uma coluna
+ * DATETIME/TIMESTAMP sem a hora quando ela é exatamente 00:00:00 ("2026-12-26" em vez de
+ * "2026-12-26 00:00:00"). Como as datas são comparadas como texto, o formato precisa ser sempre o mesmo.
+ */
+function normalizeDateTime(field: { type: string }, next: () => unknown) {
+  const value = next();
+  if ((field.type === "DATETIME" || field.type === "TIMESTAMP") && typeof value === "string" && value.length === 10) {
+    return `${value} 00:00:00`;
+  }
+  return value;
+}
+
 const pool = createPool({
   ...config.db,
   ssl: {
@@ -11,6 +24,7 @@ const pool = createPool({
   connectionLimit: 10,
   queueLimit: 0,
   dateStrings: true,
+  typeCast: normalizeDateTime as any,
 });
 
 async function query(sql: string, params: any[] = []) {

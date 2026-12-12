@@ -37,6 +37,19 @@ describe('modelo de dados e transação', () => {
     expect(Number(rows[0].c)).toBe(0);
   });
 
+  it('card 06: DATETIME à meia-noite volta com a hora (formato sempre "YYYY-MM-DD HH:MM:SS")', async () => {
+    const owner = await registerOwner('dm-midnight');
+    await db.query(`UPDATE subscription SET current_period_end = '2027-01-12 00:00:00', sale_date = '2027-01-12 10:00:00' WHERE barbershopid = ?`, [owner.barbershopid]);
+    const [row]: any = await db.query(`SELECT current_period_end, sale_date, DATE(sale_date) AS only_date FROM subscription WHERE barbershopid = ?`, [owner.barbershopid]);
+    expect(row.current_period_end).toBe('2027-01-12 00:00:00');
+    expect(row.sale_date).toBe('2027-01-12 10:00:00');
+    expect(row.only_date).toBe('2027-01-12'); // DATE continua só com a data
+    await db.transaction(async (tx) => {
+      const [inTx]: any = await tx.query(`SELECT current_period_end FROM subscription WHERE barbershopid = ?`, [owner.barbershopid]);
+      expect(inTx.current_period_end).toBe('2027-01-12 00:00:00');
+    });
+  });
+
   it('barbershop aceita cpf_cnpj nulo', async () => {
     const owner = await registerOwner('dm-cpf');
     const rows: any = await db.query(`SELECT cpf_cnpj FROM barbershop WHERE barbershopid = ?`, [owner.barbershopid]);

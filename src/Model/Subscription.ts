@@ -24,8 +24,12 @@ class Subscription {
     private status: SubscriptionStatusType;
     // 1º pagamento da história da barbearia; nunca é limpo (base do arrependimento)
     private first_paid_at: string | null;
+    // 1º pagamento da assinatura ATUAL (muda na reassinatura); data da venda
+    private sale_date: string | null;
     private trial_ends_at: string | null;
     private current_period_end: string | null;
+    // Dia fixo de cobrança (1-31); nos meses sem esse dia, cobra no último dia
+    private billing_anchor_day: number | null;
     private cancel_at_period_end: number;
     private canceled_at: string | null;
     private cancel_reason: CancelReason | null;
@@ -46,8 +50,11 @@ class Subscription {
         this.price = body.price === null || body.price === undefined ? null : Number(body.price);
         this.status = body.status;
         this.first_paid_at = body.first_paid_at ?? null;
+        this.sale_date = body.sale_date ?? null;
         this.trial_ends_at = body.trial_ends_at ?? null;
         this.current_period_end = body.current_period_end ?? null;
+        this.billing_anchor_day =
+            body.billing_anchor_day === null || body.billing_anchor_day === undefined ? null : Number(body.billing_anchor_day);
         this.cancel_at_period_end = Number(body.cancel_at_period_end ?? 0);
         this.canceled_at = body.canceled_at ?? null;
         this.cancel_reason = body.cancel_reason ?? null;
@@ -67,8 +74,10 @@ class Subscription {
     getPrice() { return this.price; }
     getStatus() { return this.status; }
     getFirstPaidAt() { return this.first_paid_at; }
+    getSaleDate() { return this.sale_date; }
     getTrialEndsAt() { return this.trial_ends_at; }
     getCurrentPeriodEnd() { return this.current_period_end; }
+    getBillingAnchorDay() { return this.billing_anchor_day; }
     getCancelAtPeriodEnd() { return this.cancel_at_period_end; }
     getCanceledAt() { return this.canceled_at; }
     getCancelReason() { return this.cancel_reason; }
@@ -92,8 +101,10 @@ class Subscription {
     setPrice(price: number | null) { this.price = price; }
     setStatus(status: SubscriptionStatusType) { this.status = status; }
     setFirstPaidAt(date: string | null) { this.first_paid_at = date; }
+    setSaleDate(date: string | null) { this.sale_date = date; }
     setTrialEndsAt(date: string | null) { this.trial_ends_at = date; }
     setCurrentPeriodEnd(date: string | null) { this.current_period_end = date; }
+    setBillingAnchorDay(day: number | null) { this.billing_anchor_day = day; }
     setCancelAtPeriodEnd(value: number) { this.cancel_at_period_end = value; }
     setCanceledAt(date: string | null) { this.canceled_at = date; }
     setCancelReason(reason: CancelReason | null) { this.cancel_reason = reason; }

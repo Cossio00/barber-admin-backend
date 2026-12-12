@@ -3,7 +3,8 @@ import db from "../dbConfig/db";
 import { AsaasError, AsaasPayment, paymentGateway, PaymentGateway } from "../Integration/Asaas";
 import { Plan } from "../Model/Plan";
 import { Subscription } from "../Model/Subscription";
-import { billingDate } from "../Utils/BillingDates";
+import { billingDate, computeBillingPeriod, firstPaidPeriodStart, nowBillingDateTime } from "../Utils/BillingDates";
+import { InvoiceCancelReason, InvoiceOrigin, InvoiceStatus, mapAsaasPaymentStatus } from "../Utils/InvoiceStatus";
 import { SubscriptionStatus } from "../Utils/SubscriptionStatus";
 import { isValidCpfCnpj, onlyDigits } from "../Utils/Validators";
 import { countActiveProfessionals, getOrCreateSubscription, invalidateSubscriptionCache } from "./SubscriptionService";
@@ -135,7 +136,7 @@ export class CheckoutService {
       }
 
       const payment = await this.fetchFirstPayment(asaasSubscriptionId);
-      await this.upsertPayment(sub.getSubscriptionId(), payment);
+      await this.upsertPayment(sub, plan, cycle, payment);
 
       return { invoiceUrl: payment.invoiceUrl, status: sub.getStatus() };
     } catch (err) {
@@ -260,14 +261,35 @@ export class CheckoutService {
     throw new CheckoutError(502, "INVOICE_NOT_READY", "A fatura ainda está sendo gerada. Tente novamente em instantes.");
   }
 
-  /** Espelha a cobrança em subscription_payment. Idempotente: o webhook (card 06) pode chegar antes. */
-  private async upsertPayment(subscriptionid: string, payment: AsaasPayment): Promise<void> {
-    await db.query(
-      `INSERT INTO subscription_payment (paymentid, subscriptionid, asaas_payment_id, value, status, due_date, invoice_url)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE value = VALUES(value), status = VALUES(status), due_date = VALUES(due_date), invoice_url = VALUES(invoice_url)`,
-      [randomUUID().slice(0, 30), subscriptionid, payment.id, payment.value, payment.status, payment.dueDate, payment.invoiceUrl]
-    );
+  /**
+   * Grava a fatura do 1º período (formato do card 06). Transitório até o card 08, que troca a assinatura do
+   * Asaas pela cobrança própria. Numa transação: a fatura de checkout de uma tentativa anterior vira
+   * CANCELED (CHECKOUT_REPLACED), porque o banco só aceita uma fatura em aberto por assinatura.
+   */
+  private async upsertPayment(sub: Subscription, plan: Plan, cycle: BillingCycle, payment: AsaasPayment): Promise<void> {
+    const now = nowBillingDateTime();
+    const start = firstPaidPeriodStart(sub.getTrialEndsAt(), sub.getStatus() === SubscriptionStatus.TRIALING, now);
+    const period = computeBillingPeriod(start, cycle);
+    const status = mapAsaasPaymentStatus(payment.status) ?? InvoiceStatus.ISSUED;
+
+    await db.transaction(async (tx) => {
+      await tx.query(
+        `UPDATE subscription_payment
+            SET status = ?, cancel_reason = ?, canceled_at = ?
+          WHERE subscriptionid = ? AND status IN (?, ?) AND (asaas_payment_id IS NULL OR asaas_payment_id <> ?)`,
+        [InvoiceStatus.CANCELED, InvoiceCancelReason.CHECKOUT_REPLACED, now, sub.getSubscriptionId(), InvoiceStatus.ISSUED, InvoiceStatus.FAILED, payment.id]
+      );
+      await tx.query(
+        `INSERT INTO subscription_payment
+           (paymentid, subscriptionid, origin, planid, cycle, asaas_payment_id, value, status, asaas_status, due_date, period_start, period_end)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE value = VALUES(value), asaas_status = VALUES(asaas_status), due_date = VALUES(due_date)`,
+        [
+          randomUUID().slice(0, 30), sub.getSubscriptionId(), InvoiceOrigin.CHECKOUT, plan.getPlanId(), cycle, payment.id,
+          payment.value, status, payment.status, payment.dueDate, period.periodStart, period.periodEnd,
+        ]
+      );
+    });
   }
 }
 
