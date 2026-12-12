@@ -8,6 +8,7 @@ import { authenticateToken } from './Middleware/auth';
 import { tenantMiddleware } from './Middleware/tenant';
 import { createBarber, deactivateBarber, listBarbers, reactivateBarber, updateBarber } from './Controller/User';
 import { createException, deleteException, getEffectiveDay, getWeeklySchedule, listExceptions, updateWeeklySchedule } from './Controller/Schedule';
+import { getPlans, getSubscription } from './Controller/Subscription';
 import { createPublicAppointment, getPublicAvailability, getPublicBarber, getPublicBarbershop } from './Controller/PublicSchedule';
 
 const router = Router();
@@ -23,6 +24,10 @@ router.get ('/public/:slug',                    async (req, res) => await getPub
 router.get ('/public/:slug/barbers/:barberId',  async (req, res) => await getPublicBarber(req, res));          
 router.get ('/public/:slug/availability',       async (req, res) => await getPublicAvailability(req, res));    
 router.post('/public/:slug/appointments',       async (req, res) => await createPublicAppointment(req, res));
+
+// ====================== ASSINATURA ======================
+router.get('/plans',        authenticateToken, tenantMiddleware, async (req, res) => await getPlans(req, res));
+router.get('/subscription', authenticateToken, tenantMiddleware, async (req, res) => await getSubscription(req, res));
 
 // SCHEDULING
 router.get   ('/schedule/weekly',         authenticateToken, tenantMiddleware, async (req, res) => await getWeeklySchedule(req, res));
