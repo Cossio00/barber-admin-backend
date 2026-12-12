@@ -1,6 +1,6 @@
 import db from '../../src/dbConfig/db';
 import { invalidateSubscriptionCache } from '../../src/Service/SubscriptionService';
-import { billingDate } from '../../src/Utils/BillingDates';
+import { addDaysToDate, billingDate, computeBillingPeriod } from '../../src/Utils/BillingDates';
 import { api, auth, closeDb, login, Owner, PASSWORD, registerOwner, uniqueEmail, uniquePhone, updateSubscription } from '../helpers/api';
 import { AsaasSimulator } from '../helpers/asaasSimulator';
 import { FakeAsaas } from '../helpers/fakeAsaas';
@@ -62,7 +62,14 @@ describe('checkout da assinatura', () => {
 
     const payments: any = await db.query(`SELECT * FROM subscription_payment WHERE subscriptionid = ?`, [local.subscriptionid]);
     expect(payments).toHaveLength(1);
-    expect(payments[0]).toMatchObject({ status: 'PENDING', due_date: billingDate(), invoice_url: res.body.data.invoiceUrl, paid_at: null });
+    // Card 06: fatura no formato próprio. O 1º período começa no dia seguinte ao fim do trial.
+    const start = addDaysToDate(local.trial_ends_at.slice(0, 10), 1);
+    const period = computeBillingPeriod(start, 'MONTHLY');
+    expect(payments[0]).toMatchObject({
+      origin: 'CHECKOUT', planid: 'plan_pro', cycle: 'MONTHLY', status: 'ISSUED', asaas_status: 'PENDING',
+      value: '89.90', due_date: billingDate(), period_start: period.periodStart, period_end: period.periodEnd,
+      paid_at: null, paid_value: null, net_value: null, refunded_value: '0.00', receipt_url: null, cancel_reason: null,
+    });
 
     const shop: any = await db.query(`SELECT cpf_cnpj FROM barbershop WHERE barbershopid = ?`, [owner.barbershopid]);
     expect(shop[0].cpf_cnpj).toBe(CPF);
@@ -131,6 +138,28 @@ describe('checkout da assinatura', () => {
     expect(sim.activeSubscriptions()[0]).toMatchObject({ id: local.asaas_subscription_id, value: 149.9 });
     expect(sim.customers.size).toBe(1);
     expect(local).toMatchObject({ planid: 'plan_premium', price: '149.90' });
+
+    // Card 06: só uma fatura em aberto; a da tentativa anterior fica cancelada como substituída.
+    const invoices: any = await db.query(
+      `SELECT planid, status, cancel_reason FROM subscription_payment WHERE subscriptionid = ? ORDER BY created_at, status`,
+      [local.subscriptionid]
+    );
+    expect(invoices).toHaveLength(2);
+    expect(invoices).toEqual(expect.arrayContaining([
+      { planid: 'plan_pro', status: 'CANCELED', cancel_reason: 'CHECKOUT_REPLACED' },
+      { planid: 'plan_premium', status: 'ISSUED', cancel_reason: null },
+    ]));
+  });
+
+  it('card 06: sem trial vigente, o 1º período começa hoje', async () => {
+    const owner = await registerOwner('co-period-today');
+    await updateSubscription(owner.barbershopid, `status = 'expired', trial_ends_at = NOW() - INTERVAL 2 DAY`);
+    invalidateSubscriptionCache(owner.barbershopid);
+    expect((await checkout(owner, { cycle: 'YEARLY' })).status).toBe(200);
+    const local = await localSub(owner);
+    const [invoice]: any = await db.query(`SELECT * FROM subscription_payment WHERE subscriptionid = ?`, [local.subscriptionid]);
+    const period = computeBillingPeriod(billingDate(), 'YEARLY');
+    expect(invoice).toMatchObject({ cycle: 'YEARLY', value: '899.00', period_start: period.periodStart, period_end: period.periodEnd });
   });
 
   it.each(['active', 'past_due'])('CT07: status %s -> 409 (usar troca de plano)', async (status) => {
@@ -227,7 +256,7 @@ describe('checkout da assinatura', () => {
     await checkout(owner, {});
     const payment = [...sim.payments.values()][0];
     payment.status = 'RECEIVED';
-    await db.query(`UPDATE subscription_payment SET status = 'RECEIVED', paid_at = NOW() WHERE asaas_payment_id = ?`, [payment.id]);
+    await db.query(`UPDATE subscription_payment SET status = 'PAID', asaas_status = 'RECEIVED', paid_at = NOW() WHERE asaas_payment_id = ?`, [payment.id]);
     await updateSubscription(owner.barbershopid, `status = 'canceled'`);
     expect((await checkout(owner, {})).status).toBe(200);
   });

@@ -78,3 +78,78 @@ export function daysLeftInTrial(
   if (!trialEndsAt || trialEndsAt < now) return 0;
   return diffInDays(now.slice(0, 10), trialEndsAt.slice(0, 10)) + 1;
 }
+
+/* ------------------------------------------------------------------------- */
+/* Período da fatura                                                         */
+/* ------------------------------------------------------------------------- */
+
+export type BillingCycleType = "MONTHLY" | "YEARLY";
+
+export type BillingPeriod = {
+  /** Início do período: "YYYY-MM-DD 00:00:00". */
+  periodStart: string;
+  /** Fim do período: dia anterior ao próximo vencimento, "YYYY-MM-DD 23:59:59". */
+  periodEnd: string;
+  /** Início do período seguinte (= próximo vencimento), "YYYY-MM-DD". */
+  nextStart: string;
+};
+
+/** Último dia do mês (month de 1 a 12). */
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/**
+ * Soma meses a uma data "YYYY-MM-DD" mantendo o dia de cobrança fixo (`anchorDay`).
+ * Quando o mês não tem esse dia, usa o último dia do mês, e volta ao dia original
+ * no mês seguinte que o tiver. Ex.: âncora 31 -> 31/01, 28/02, 31/03, 30/04.
+ */
+export function addMonthsAnchored(ymd: string, months: number, anchorDay: number): string {
+  if (!Number.isInteger(anchorDay) || anchorDay < 1 || anchorDay > 31) {
+    throw new RangeError(`Dia de cobrança inválido: ${anchorDay}`);
+  }
+  const [y, m] = ymd.split("-").map(Number);
+  const total = (m - 1) + months;
+  const year = y + Math.floor(total / 12);
+  const month = ((total % 12) + 12) % 12 + 1;
+  const day = Math.min(anchorDay, daysInMonth(year, month));
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/** Dia do mês de uma data "YYYY-MM-DD" (usado como dia de cobrança da assinatura). */
+export function anchorDayOf(ymd: string): number {
+  return Number(ymd.slice(8, 10));
+}
+
+/**
+ * Período coberto por uma fatura que começa em `startYmd`, no ciclo informado.
+ * O fim é sempre o dia anterior ao próximo vencimento, às 23:59:59 (horário de Brasília).
+ */
+export function computeBillingPeriod(
+  startYmd: string,
+  cycle: BillingCycleType,
+  anchorDay: number = anchorDayOf(startYmd)
+): BillingPeriod {
+  const nextStart = addMonthsAnchored(startYmd, cycle === "YEARLY" ? 12 : 1, anchorDay);
+  return {
+    periodStart: `${startYmd} 00:00:00`,
+    periodEnd: `${addDaysToDate(nextStart, -1)} 23:59:59`,
+    nextStart,
+  };
+}
+
+/**
+ * Início do 1º período pago de quem assina agora.
+ * Durante o trial, os dias restantes são mantidos: começa no dia seguinte ao fim do trial.
+ * Sem trial vigente, começa hoje.
+ */
+export function firstPaidPeriodStart(
+  trialEndsAt: string | null | undefined,
+  isTrialing: boolean,
+  now: string = nowBillingDateTime()
+): string {
+  if (isTrialing && trialEndsAt && trialEndsAt >= now) {
+    return addDaysToDate(trialEndsAt.slice(0, 10), 1);
+  }
+  return now.slice(0, 10);
+}
