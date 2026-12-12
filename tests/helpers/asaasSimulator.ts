@@ -1,4 +1,7 @@
+import { randomUUID } from 'crypto';
 import { FakeAsaas, RecordedRequest, Reply } from './fakeAsaas';
+
+const RUN = randomUUID().slice(0, 8);
 
 /**
  * Simulador com estado do Asaas (customers, tokens, payments, notifications) sobre o FakeAsaas.
@@ -63,8 +66,9 @@ export class AsaasSimulator {
     return [...this.payments.values()].filter((p) => p.subscription === null);
   }
 
+  /** Ids únicos na execução inteira: os arquivos de teste compartilham o banco (índices únicos por id do Asaas). */
   private id(prefix: string): string {
-    return `${prefix}_sim${++this.seq}`;
+    return `${prefix}_sim${RUN}${++this.seq}`;
   }
 
   private list<T>(data: T[]) {

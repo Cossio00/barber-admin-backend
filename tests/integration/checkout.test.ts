@@ -205,7 +205,10 @@ describe('checkout com cartão', () => {
     expect((await checkoutWithCard(owner)).status).toBe(402);
     expect((await checkout(owner, { planid: 'plan_basico' })).status).toBe(200);
 
-    const [old, current] = await invoices(owner);
+    const all = await invoices(owner);
+    const old = all.find((i) => i.status === 'CANCELED');
+    const current = all.find((i) => i.status === 'PAID');
+    expect(all).toHaveLength(2);
     expect(old).toMatchObject({ planid: 'plan_pro', status: 'CANCELED', cancel_reason: 'CHECKOUT_REPLACED' });
     expect(current).toMatchObject({ planid: 'plan_basico', status: 'PAID', value: '49.90' });
     expect(await localSub(owner)).toMatchObject({ status: 'active', planid: 'plan_basico', price: '49.90' });
@@ -218,7 +221,10 @@ describe('checkout com cartão', () => {
     await updateSubscription(owner.barbershopid, `status = 'expired', trial_ends_at = NOW() - INTERVAL 1 DAY`);
 
     expect((await checkout(owner)).status).toBe(200);
-    const [old, current] = await invoices(owner);
+    const all = await invoices(owner);
+    const old = all.find((i) => i.status === 'CANCELED');
+    const current = all.find((i) => i.status === 'PAID');
+    expect(all).toHaveLength(2);
     expect(old).toMatchObject({ status: 'CANCELED', cancel_reason: 'CHECKOUT_REPLACED' });
     expect(current).toMatchObject({ status: 'PAID', period_start: `${billingDate()} 00:00:00` });
   });
