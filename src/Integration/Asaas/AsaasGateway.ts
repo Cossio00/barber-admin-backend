@@ -19,6 +19,7 @@ export interface PaymentGateway {
 
   createSubscription(input: CreateSubscriptionInput): Promise<AsaasSubscription>;
   getSubscription(id: string): Promise<AsaasSubscription>;
+  findSubscriptionsByExternalReference(externalReference: string): Promise<AsaasSubscription[]>;
   updateSubscription(id: string, data: UpdateSubscriptionInput): Promise<AsaasSubscription>;
   deleteSubscription(id: string): Promise<DeleteResult>;
   listSubscriptionPayments(id: string): Promise<AsaasPayment[]>;
@@ -89,6 +90,17 @@ export class AsaasGateway implements PaymentGateway {
 
   getSubscription(id: string): Promise<AsaasSubscription> {
     return this.client.request('GET', `/subscriptions/${enc(id)}`);
+  }
+
+  /**
+   * Assinaturas (não excluídas) com o externalReference informado (o subscriptionid local).
+   * Usado para achar uma assinatura criada por um POST que deu timeout.
+   */
+  async findSubscriptionsByExternalReference(externalReference: string): Promise<AsaasSubscription[]> {
+    const list = await this.client.request<AsaasList<AsaasSubscription>>(
+      'GET', `/subscriptions?externalReference=${enc(externalReference)}&limit=100`
+    );
+    return list.data.filter((s) => !s.deleted);
   }
 
   updateSubscription(id: string, data: UpdateSubscriptionInput): Promise<AsaasSubscription> {

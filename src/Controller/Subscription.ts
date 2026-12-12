@@ -1,5 +1,6 @@
 import ApiResponse from "../Utils/apiResponse";
 import { getSubscriptionDetails, listActivePlans } from "../Service/SubscriptionService";
+import { CheckoutError, checkoutService } from "../Service/CheckoutService";
 
 async function getPlans(req: any, res: any) {
   try {
@@ -29,4 +30,23 @@ async function getSubscription(req: any, res: any) {
   }
 }
 
-export { getPlans, getSubscription };
+async function checkout(req: any, res: any) {
+  try {
+    const result = await checkoutService.checkout({
+      barbershopid: req.barbershopid,
+      userid: req.user?.userId,
+      planid: req.body?.planid,
+      cycle: req.body?.cycle,
+      cpfCnpj: req.body?.cpfCnpj,
+    });
+    return ApiResponse.success(res, "Assinatura criada. Conclua o pagamento.", result);
+  } catch (err: any) {
+    if (err instanceof CheckoutError) {
+      return ApiResponse.error(res, err.message, err.code, err.httpStatus);
+    }
+    console.error("Error on subscription checkout:", err?.message ?? err);
+    return ApiResponse.error(res, "Erro interno ao gerar a assinatura", "CHECKOUT_FAILED", 500);
+  }
+}
+
+export { getPlans, getSubscription, checkout };
