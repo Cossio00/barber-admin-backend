@@ -4,6 +4,7 @@ import { User } from '../Model/User';
 import ApiResponse from '../Utils/apiResponse';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import { isBlank, isValidEmail, isValidPhone, normalizeEmail, onlyDigits } from '../Utils/Validators';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -29,11 +30,22 @@ const SECRET: string = JWT_SECRET;
 
 async function register(req: any, res: any) {
   try {
-    const { username, email, password, phone, barbershopname } = req.body;
+    const { username, password, phone, barbershopname } = req.body;
 
-    if (!username || !email || !password || !barbershopname) {
+    if (!username || !req.body.email || !password || !barbershopname) {
       return ApiResponse.error(res, "Nome, email, senha e nome da barbearia são obrigatórios", "MISSING_FIELDS", 400);
     }
+
+    if (!isValidEmail(req.body.email)) {
+      return ApiResponse.error(res, "Email inválido", "INVALID_EMAIL", 400);
+    }
+
+    if (!isBlank(phone) && !isValidPhone(phone)) {
+      return ApiResponse.error(res, "Telefone inválido", "INVALID_PHONE", 400);
+    }
+
+    const email = normalizeEmail(req.body.email);
+    const normalizedPhone = isBlank(phone) ? null : onlyDigits(phone);
 
     const existingUser: any = await db.query("SELECT email FROM users WHERE email = ?", [email]);
     if (existingUser.length > 0) {
@@ -59,7 +71,7 @@ async function register(req: any, res: any) {
       username,
       email,
       password_hash: passwordHash,
-      phone,
+      phone: normalizedPhone,
       role: 'owner'
     });
 

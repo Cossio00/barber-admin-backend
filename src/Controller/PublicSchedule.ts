@@ -2,12 +2,9 @@
 import db from "../dbConfig/db";
 import { randomUUID } from "crypto";
 import ApiResponse from "../Utils/apiResponse";
+import { isBlank, isValidCpf, isValidPhone, onlyDigits } from "../Utils/Validators";
 import { getAvailableTimes, isValidDate, isValidTime } from "../Utils/ScheduleUtils";
 
-function validatePhone(phone: string): boolean {
-  const digits = phone.replace(/\D/g, "");
-  return digits.length >= 10 && digits.length <= 11;
-}
 
 async function getBarbershopIdBySlug(slug: string): Promise<string | null> {
   const rows: any = await db.query(
@@ -156,7 +153,7 @@ async function getPublicAvailability(req: any, res: any) {
 
 /* ------------------------------------------------------------------------- */
 /* POST /public/:slug/appointments                                            */
-/* body: { name, phone, barberId, categoryId, date, time }                    */
+/* body: { name, phone, cpf?, barberId, categoryId, date, time }              */
 /* ------------------------------------------------------------------------- */
 
 async function createPublicAppointment(req: any, res: any) {
@@ -172,10 +169,11 @@ async function createPublicAppointment(req: any, res: any) {
   }
 
   try {
-    const { name, phone, barberId, categoryId, date, time } = req.body;
+    const { name, phone, cpf, barberId, categoryId, date, time } = req.body;
 
     const clientName = String(name || "").trim();
-    const clientPhone = String(phone || "").replace(/\D/g, "");
+    const clientPhone = onlyDigits(phone);
+    const clientCpf = isBlank(cpf) ? null : onlyDigits(cpf);
 
     if (!clientName) {
       return ApiResponse.error(
@@ -186,11 +184,20 @@ async function createPublicAppointment(req: any, res: any) {
       );
     }
 
-    if (!validatePhone(clientPhone)) {
+    if (!isValidPhone(clientPhone)) {
       return ApiResponse.error(
         res,
         "Telefone inválido",
         "INVALID_CLIENT_PHONE",
+        400
+      );
+    }
+
+    if (clientCpf !== null && !isValidCpf(clientCpf)) {
+      return ApiResponse.error(
+        res,
+        "CPF inválido",
+        "INVALID_CLIENT_CPF",
         400
       );
     }
@@ -280,24 +287,48 @@ async function createPublicAppointment(req: any, res: any) {
 
     /* Busca o cliente global pelo telefone */
     const existingClient: any = await db.query(
-      `SELECT clientid
+      `SELECT clientid, clientcpf
          FROM client
         WHERE clientphone = ?
         LIMIT 1`,
       [clientPhone]
     );
 
+    /*
+     * CPF é opcional e nunca barra o agendamento: só é gravado se estiver
+     * livre (não pertence a outro cliente) e o cliente ainda não tiver CPF.
+     */
+    let cpfToSave: string | null = null;
+
+    if (clientCpf) {
+      const cpfOwner: any = await db.query(
+        `SELECT clientid FROM client WHERE clientcpf = ? LIMIT 1`,
+        [clientCpf]
+      );
+
+      if (cpfOwner.length === 0) {
+        cpfToSave = clientCpf;
+      }
+    }
+
     let clientId: string;
 
     if (existingClient.length > 0) {
       clientId = existingClient[0].clientid;
+
+      if (cpfToSave && !existingClient[0].clientcpf) {
+        await db.query(
+          `UPDATE client SET clientcpf = ? WHERE clientid = ? AND clientcpf IS NULL`,
+          [cpfToSave, clientId]
+        );
+      }
     } else {
       clientId = randomUUID().slice(0, 30);
 
       const createClientResult: any = await db.query(
-        `INSERT INTO client (clientid, clientname, clientphone)
-         VALUES (?, ?, ?)`,
-        [clientId, clientName, clientPhone]
+        `INSERT INTO client (clientid, clientname, clientphone, clientcpf)
+         VALUES (?, ?, ?, ?)`,
+        [clientId, clientName, clientPhone, cpfToSave]
       );
 
       if (createClientResult.affectedRows <= 0) {
