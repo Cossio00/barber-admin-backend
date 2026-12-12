@@ -29,3 +29,14 @@ Roda testes unitários e de integração (Jest + Supertest) contra um banco **de
 | `tests/helpers` | Cadastro de barbearia, login, datas e alteração de assinatura |
 
 Ao implementar um card, adicione os cenários dele e rode `npm test` inteiro antes de abrir a PR.
+
+## Asaas
+
+- `npm test` **nunca** chama o Asaas real: por padrão a URL aponta para uma porta fechada, e os testes do gateway (`tests/integration/asaasGateway.test.ts`) usam um servidor falso local (`tests/helpers/fakeAsaas.ts`).
+- Para testar contra o **sandbox** de verdade (cria e apaga um customer e uma subscription de teste):
+
+```bash
+npm run asaas:smoke
+```
+
+Requer `ASAAS_API_URL` e `ASAAS_API_KEY` de sandbox no `.env` (veja `.env.example`). O script recusa rodar se a URL não for de sandbox.

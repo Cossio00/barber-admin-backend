@@ -7,7 +7,8 @@
     "dev": "nodemon --exec npx ts-node src/app.ts",
     "build": "tsc",
     "start": "node dist/app.js",
-    "test": "jest --runInBand"
+    "test": "jest --runInBand",
+    "asaas:smoke": "ts-node --project tests/tsconfig.json scripts/asaasSmoke.ts"
   },
   "repository": {
     "type": "git",
