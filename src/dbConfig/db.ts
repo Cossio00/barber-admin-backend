@@ -55,4 +55,9 @@ async function transaction<T>(fn: (tx: TransactionClient) => Promise<T>): Promis
   }
 }
 
-export default { query, transaction };
+/** Fecha o pool de conexões (usado ao encerrar os testes). */
+async function close(): Promise<void> {
+  await pool.end();
+}
+
+export default { query, transaction, close };

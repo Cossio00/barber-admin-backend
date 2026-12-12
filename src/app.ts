@@ -14,6 +14,12 @@ app.use(json());
 app.use(cors());
 app.use(routes);
 
-app.listen(port, () => {
-    console.log(`API running on port: ${port}`)
-})
+// Só sobe o servidor quando este arquivo é a entrada (npm run dev / npm start).
+// Os testes importam o `app` sem abrir porta.
+if (require.main === module) {
+    app.listen(port, () => {
+        console.log(`API running on port: ${port}`)
+    })
+}
+
+export default app;
