@@ -74,6 +74,15 @@ async function getOrCreateSubscription(barbershopid: string): Promise<Subscripti
   return created;
 }
 
+/** Profissionais ativos da barbearia, dono incluso (base do limite de cada plano). */
+async function countActiveProfessionals(barbershopid: string): Promise<number> {
+  const rows: any = await db.query(
+    `SELECT COUNT(*) AS total FROM users WHERE barbershopid = ? AND active = 1`,
+    [barbershopid]
+  );
+  return Number(rows[0].total);
+}
+
 /** Resumo enviado no login. */
 function toLoginSummary(sub: Subscription) {
   const access = sub.getAccessLevel();
@@ -95,10 +104,7 @@ async function getSubscriptionDetails(barbershopid: string) {
   );
   const planById = (id: string | null) => planRows.find((p: any) => p.planid === id) ?? null;
 
-  const countRows: any = await db.query(
-    `SELECT COUNT(*) AS total FROM users WHERE barbershopid = ? AND active = 1`,
-    [barbershopid]
-  );
+  const activeProfessionals = await countActiveProfessionals(barbershopid);
 
   const plan = planById(sub.getPlanId());
   const pendingPlan = sub.getPendingPlanId() ? planById(sub.getPendingPlanId()) : null;
@@ -112,7 +118,7 @@ async function getSubscriptionDetails(barbershopid: string) {
     plan: plan && { planid: plan.planid, name: plan.name, max_barbers: plan.max_barbers },
     cycle: sub.getCycle(),
     price: sub.getPrice(),
-    active_professionals: Number(countRows[0].total),
+    active_professionals: activeProfessionals,
     trial_ends_at: sub.getTrialEndsAt(),
     current_period_end: sub.getCurrentPeriodEnd(),
     cancel_at_period_end: sub.getCancelAtPeriodEnd() === 1,
@@ -176,6 +182,8 @@ async function getBarbershopAccess(barbershopid: string): Promise<{ access: Acce
 
 export {
   listActivePlans,
+  findSubscription,
+  countActiveProfessionals,
   createTrialSubscription,
   getOrCreateSubscription,
   getSubscriptionDetails,

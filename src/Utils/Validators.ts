@@ -62,3 +62,26 @@ export function isValidCpf(value: unknown): boolean {
 
   return checkDigit(9) === Number(cpf[9]) && checkDigit(10) === Number(cpf[10]);
 }
+
+/** CNPJ com dígitos verificadores conferidos. Recebe o valor com ou sem máscara. */
+export function isValidCnpj(value: unknown): boolean {
+  const cnpj = onlyDigits(value);
+
+  if (cnpj.length !== 14 || /^(\d)\1+$/.test(cnpj)) return false;
+
+  const checkDigit = (length: number) => {
+    const weights = length === 12 ? [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2] : [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+    const sum = weights.reduce((acc, weight, i) => acc + Number(cnpj[i]) * weight, 0);
+    const rest = sum % 11;
+
+    return rest < 2 ? 0 : 11 - rest;
+  };
+
+  return checkDigit(12) === Number(cnpj[12]) && checkDigit(13) === Number(cnpj[13]);
+}
+
+/** CPF (11 dígitos) ou CNPJ (14 dígitos) válido. */
+export function isValidCpfCnpj(value: unknown): boolean {
+  const digits = onlyDigits(value);
+  return digits.length === 11 ? isValidCpf(digits) : digits.length === 14 ? isValidCnpj(digits) : false;
+}

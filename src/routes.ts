@@ -4,12 +4,12 @@ import { getCategory, createCategory, updateCategory, deleteCategory } from './C
 import { getService, getServices, getServicesAgenda, createService, updateService, updateServiceStatus, deleteService } from './Controller/Service';
 import { getClosures, getClosureDetails, getClosureOverview, createClosure } from './Controller/Closure';
 import { register, login } from './Controller/Auth';
-import { authenticateToken } from './Middleware/auth';
+import { authenticateToken, isOwner } from './Middleware/auth';
 import { tenantMiddleware } from './Middleware/tenant';
 import { subscriptionGuard, subscriptionGuardAllowReadOnly } from './Middleware/subscription';
 import { createBarber, deactivateBarber, listBarbers, reactivateBarber, updateBarber } from './Controller/User';
 import { createException, deleteException, getEffectiveDay, getWeeklySchedule, listExceptions, updateWeeklySchedule } from './Controller/Schedule';
-import { getPlans, getSubscription } from './Controller/Subscription';
+import { checkout, getPlans, getSubscription } from './Controller/Subscription';
 import { createPublicAppointment, getPublicAvailability, getPublicBarber, getPublicBarbershop } from './Controller/PublicSchedule';
 
 const router = Router();
@@ -29,6 +29,7 @@ router.post('/public/:slug/appointments',       async (req, res) => await create
 // ====================== ASSINATURA (sem subscriptionGuard: precisam funcionar em somente leitura) ======================
 router.get('/plans',        authenticateToken, tenantMiddleware, async (req, res) => await getPlans(req, res));
 router.get('/subscription', authenticateToken, tenantMiddleware, async (req, res) => await getSubscription(req, res));
+router.post('/subscription/checkout', authenticateToken, tenantMiddleware, isOwner, async (req, res) => await checkout(req, res));
 
 // SCHEDULING
 router.get   ('/schedule/weekly',         authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getWeeklySchedule(req, res));
