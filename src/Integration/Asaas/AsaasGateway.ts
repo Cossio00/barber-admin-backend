@@ -1,8 +1,8 @@
-import { AsaasClient } from './AsaasClient';
+import { AsaasClient, chargeTimeoutFromEnv } from './AsaasClient';
 import {
-  AsaasCustomer, AsaasList, AsaasNotification, AsaasPayment, AsaasSubscription,
-  CreateCustomerInput, CreateSubscriptionInput, DeleteResult, NotificationUpdate,
-  UpdateCustomerInput, UpdateSubscriptionInput,
+  AsaasCardToken, AsaasCustomer, AsaasList, AsaasNotification, AsaasPayment, AsaasSubscription,
+  CreateCardPaymentInput, CreateCustomerInput, CreateSubscriptionInput, DeleteResult, NotificationUpdate,
+  TokenizeCardInput, UpdateCustomerInput, UpdateSubscriptionInput,
 } from './types';
 
 /**
@@ -10,6 +10,9 @@ import {
  * dependem desta interface (não do Asaas diretamente), o que permite testar com um gateway falso.
  */
 export interface PaymentGateway {
+  /** true quando a integração está configurada (URL e chave). */
+  isConfigured(): boolean;
+
   createCustomer(input: CreateCustomerInput): Promise<AsaasCustomer>;
   updateCustomer(id: string, data: UpdateCustomerInput): Promise<AsaasCustomer>;
   deleteCustomer(id: string): Promise<DeleteResult>;
@@ -25,13 +28,22 @@ export interface PaymentGateway {
   listSubscriptionPayments(id: string): Promise<AsaasPayment[]>;
 
   getPayment(id: string): Promise<AsaasPayment>;
-  refundPayment(id: string): Promise<AsaasPayment>;
+  /** Sem `value`: estorno integral. */
+  refundPayment(id: string, value?: number): Promise<AsaasPayment>;
+
+  tokenizeCreditCard(input: TokenizeCardInput): Promise<AsaasCardToken>;
+  createCardPayment(input: CreateCardPaymentInput): Promise<AsaasPayment>;
+  findPaymentsByExternalReference(externalReference: string): Promise<AsaasPayment[]>;
 }
 
 const enc = encodeURIComponent;
 
 export class AsaasGateway implements PaymentGateway {
   constructor(private readonly client: AsaasClient = new AsaasClient()) {}
+
+  isConfigured(): boolean {
+    return this.client.isConfigured();
+  }
 
   /* ------------------------------- Customer ------------------------------- */
 
@@ -122,8 +134,37 @@ export class AsaasGateway implements PaymentGateway {
     return this.client.request('GET', `/payments/${enc(id)}`);
   }
 
-  /** Estorno integral (usado no arrependimento, card 10). */
-  refundPayment(id: string): Promise<AsaasPayment> {
-    return this.client.request('POST', `/payments/${enc(id)}/refund`, {});
+  /**
+   * Estorno. Sem `value`, integral (arrependimento, card 12).
+   * Atenção (sandbox): estorno parcial só é aceito a partir do dia seguinte à cobrança.
+   */
+  refundPayment(id: string, value?: number): Promise<AsaasPayment> {
+    return this.client.request('POST', `/payments/${enc(id)}/refund`, value === undefined ? {} : { value });
+  }
+
+  /* ---------------------------- Cartão de crédito ---------------------------- */
+
+  /**
+   * Gera o token do cartão, ligado ao customer. Os dados do cartão só passam por aqui:
+   * o AsaasClient nunca loga corpo de requisição.
+   */
+  tokenizeCreditCard(input: TokenizeCardInput): Promise<AsaasCardToken> {
+    return this.client.request('POST', '/creditCard/tokenizeCreditCard', input, { timeoutMs: chargeTimeoutFromEnv() });
+  }
+
+  /**
+   * Cobra o cartão tokenizado na hora. Aprovada: status CONFIRMED. Em análise: AWAITING_RISK_ANALYSIS.
+   * Recusada: HTTP 400 e o Asaas NÃO persiste a cobrança.
+   */
+  createCardPayment(input: CreateCardPaymentInput): Promise<AsaasPayment> {
+    return this.client.request('POST', '/payments', { ...input, billingType: 'CREDIT_CARD' }, { timeoutMs: chargeTimeoutFromEnv() });
+  }
+
+  /** Cobranças com o externalReference informado (o attemptid da remessa). */
+  async findPaymentsByExternalReference(externalReference: string): Promise<AsaasPayment[]> {
+    const list = await this.client.request<AsaasList<AsaasPayment>>(
+      'GET', `/payments?externalReference=${enc(externalReference)}&limit=100`
+    );
+    return list.data.filter((p) => !p.deleted);
   }
 }

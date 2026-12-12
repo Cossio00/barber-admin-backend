@@ -7,6 +7,7 @@ import { billingDate, computeBillingPeriod, firstPaidPeriodStart, nowBillingDate
 import { InvoiceCancelReason, InvoiceOrigin, InvoiceStatus, mapAsaasPaymentStatus } from "../Utils/InvoiceStatus";
 import { SubscriptionStatus } from "../Utils/SubscriptionStatus";
 import { isValidCpfCnpj, onlyDigits } from "../Utils/Validators";
+import { AsaasCustomerService } from "./AsaasCustomerService";
 import { countActiveProfessionals, getOrCreateSubscription, invalidateSubscriptionCache } from "./SubscriptionService";
 
 /**
@@ -50,7 +51,11 @@ const FIRST_PAYMENT_RETRY_MS = 750;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class CheckoutService {
-  constructor(private readonly gateway: PaymentGateway = paymentGateway) {}
+  private readonly customers: AsaasCustomerService;
+
+  constructor(private readonly gateway: PaymentGateway = paymentGateway) {
+    this.customers = new AsaasCustomerService(gateway);
+  }
 
   async checkout(input: CheckoutInput): Promise<CheckoutResult> {
     const { cycle, cpfCnpj, plan } = await this.validate(input);
@@ -115,7 +120,7 @@ export class CheckoutService {
     await this.assertCanCheckout(sub, plan, barbershopid);
 
     try {
-      const customerId = await this.ensureCustomer(sub, barbershopid, userid, cpfCnpj);
+      const customerId = await this.customers.ensureCustomer(sub, barbershopid, userid, cpfCnpj);
       await this.removePreviousAttempt(sub);
 
       const value = cycle === "YEARLY" ? plan.getPriceYearly() : plan.getPriceMonthly();
@@ -144,50 +149,6 @@ export class CheckoutService {
     } finally {
       invalidateSubscriptionCache(barbershopid);
     }
-  }
-
-  /** Cria o customer no Asaas (ou reaproveita o existente) e grava o CPF/CNPJ na barbearia. */
-  private async ensureCustomer(sub: Subscription, barbershopid: string, userid: string, cpfCnpj: string): Promise<string> {
-    const rows: any = await db.query(
-      `SELECT b.barbershopname, b.cpf_cnpj, u.email, u.phone
-         FROM barbershop b JOIN users u ON u.barbershopid = b.barbershopid
-        WHERE b.barbershopid = ? AND u.userid = ?`,
-      [barbershopid, userid]
-    );
-    const shop = rows[0];
-    const phone = onlyDigits(shop.phone);
-    const contact = {
-      email: shop.email,
-      ...(phone.length === 11 ? { mobilePhone: phone } : phone.length === 10 ? { phone } : {}),
-    };
-
-    let customerId = sub.getAsaasCustomerId();
-    let knownCpfCnpj: string | null = shop.cpf_cnpj;
-
-    if (!customerId) {
-      // O Asaas aceita customers duplicados: reaproveita o de uma tentativa anterior (ex.: POST que deu timeout).
-      const existing = await this.gateway.findCustomerByExternalReference(barbershopid);
-      if (existing) {
-        customerId = existing.id;
-        knownCpfCnpj = existing.cpfCnpj;
-      } else {
-        const created = await this.gateway.createCustomer({ name: shop.barbershopname, cpfCnpj, externalReference: barbershopid, ...contact });
-        customerId = created.id;
-        knownCpfCnpj = cpfCnpj;
-        await this.gateway.keepOnlyEmailNotifications(customerId);
-      }
-    }
-
-    if (onlyDigits(knownCpfCnpj) !== cpfCnpj) {
-      await this.gateway.updateCustomer(customerId, { cpfCnpj });
-    }
-
-    await db.transaction(async (tx) => {
-      await tx.query(`UPDATE barbershop SET cpf_cnpj = ? WHERE barbershopid = ?`, [cpfCnpj, barbershopid]);
-      await tx.query(`UPDATE subscription SET asaas_customer_id = ? WHERE subscriptionid = ?`, [customerId, sub.getSubscriptionId()]);
-    });
-
-    return customerId;
   }
 
   /**

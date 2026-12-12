@@ -115,8 +115,68 @@ export type AsaasPayment = {
   paymentDate: string | null;
   confirmedDate: string | null;
   invoiceUrl: string;
+  /** Comprovante de confirmação, recebimento, estorno ou remoção. */
+  transactionReceiptUrl?: string | null;
+  creditCard?: AsaasCreditCardInfo | null;
+  refunds?: unknown[] | null;
   externalReference: string | null;
   deleted: boolean;
+};
+
+/* ------------------------------- Cartão de crédito --------------------------- */
+
+export type AsaasCreditCardInfo = {
+  /** 4 últimos dígitos. */
+  creditCardNumber: string | null;
+  creditCardBrand: string | null;
+  creditCardToken?: string | null;
+};
+
+/** Dados do cartão: existem só na memória, durante a tokenização. Nunca gravar nem logar. */
+export type CreditCardData = {
+  holderName: string;
+  number: string;
+  /** "01".."12" */
+  expiryMonth: string;
+  /** 4 dígitos */
+  expiryYear: string;
+  ccv: string;
+};
+
+export type CreditCardHolderInfo = {
+  name: string;
+  email: string;
+  cpfCnpj: string;
+  postalCode: string;
+  addressNumber: string;
+  phone: string;
+};
+
+export type TokenizeCardInput = {
+  customer: string;
+  creditCard: CreditCardData;
+  creditCardHolderInfo: CreditCardHolderInfo;
+  /** IP de quem está cadastrando o cartão (nunca o IP do servidor). */
+  remoteIp: string;
+};
+
+export type AsaasCardToken = {
+  creditCardToken: string;
+  creditCardBrand: string | null;
+  /** 4 últimos dígitos. */
+  creditCardNumber: string | null;
+};
+
+export type CreateCardPaymentInput = {
+  customer: string;
+  value: number;
+  /** "YYYY-MM-DD" (o cartão é cobrado na hora, independente da data) */
+  dueDate: string;
+  description?: string;
+  /** attemptid da remessa: permite achar a cobrança depois de um timeout. */
+  externalReference: string;
+  creditCardToken: string;
+  remoteIp: string;
 };
 
 /* -------------------------------- Notifications ------------------------------ */

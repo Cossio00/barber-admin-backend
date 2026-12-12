@@ -14,6 +14,19 @@ export type AsaasConfig = {
 };
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** O Asaas recomenda no mínimo 60 s nas cobranças com cartão (a autorização passa pela adquirente). */
+const DEFAULT_CHARGE_TIMEOUT_MS = 60_000;
+
+/** Prazo das chamadas que cobram um cartão (ASAAS_CHARGE_TIMEOUT_MS; padrão 60 s). */
+export function chargeTimeoutFromEnv(): number {
+  const value = Number(process.env.ASAAS_CHARGE_TIMEOUT_MS);
+  return Number.isInteger(value) && value > 0 ? value : DEFAULT_CHARGE_TIMEOUT_MS;
+}
+
+export type RequestOptions = {
+  /** Sobrescreve o prazo padrão (ex.: cobrança com cartão). */
+  timeoutMs?: number;
+};
 export const NOT_CONFIGURED_MESSAGE = 'Integração de pagamento não configurada';
 
 /** Lê a configuração a cada chamada: o servidor sobe mesmo sem as variáveis (RF07). */
@@ -52,14 +65,20 @@ function parseJson(text: string): unknown {
 export class AsaasClient {
   constructor(private readonly getConfig: () => AsaasConfig = configFromEnv) {}
 
-  async request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+  /** true quando URL e chave estão configuradas (sem fazer chamada). */
+  isConfigured(): boolean {
+    const config = this.getConfig();
+    return !!config.apiUrl && !!config.apiKey;
+  }
+
+  async request<T>(method: Method, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
     const config = this.getConfig();
     if (!config.apiUrl || !config.apiKey) {
       throw new AsaasError('NOT_CONFIGURED', NOT_CONFIGURED_MESSAGE);
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? config.timeoutMs);
     const startedAt = Date.now();
 
     try {

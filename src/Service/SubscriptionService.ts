@@ -2,7 +2,9 @@ import { randomUUID } from "crypto";
 import db, { TransactionClient } from "../dbConfig/db";
 import { Plan } from "../Model/Plan";
 import { Subscription } from "../Model/Subscription";
-import { computeTrialEndsAt, daysLeftInTrial, nowBillingDateTime } from "../Utils/BillingDates";
+import { anchorDayOf, computeTrialEndsAt, daysLeftInTrial, nowBillingDateTime } from "../Utils/BillingDates";
+import { Invoice } from "../Model/Invoice";
+import { InvoiceCancelReasonType, InvoiceOrigin, InvoiceStatus } from "../Utils/InvoiceStatus";
 import { AccessLevel, getAccessLevel, SubscriptionStatus } from "../Utils/SubscriptionStatus";
 
 /**
@@ -181,7 +183,92 @@ async function getBarbershopAccess(barbershopid: string): Promise<{ access: Acce
   };
 }
 
+/* ------------------------------------------------------------------------- */
+/* Transições (sempre dentro da transação de quem chama)                     */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Fatura paga: a assinatura fica ativa até o fim do período da fatura.
+ * - Fatura de CHECKOUT = nova venda: preenche `sale_date`, define o dia fixo de cobrança pelo início do
+ *   período e limpa cancelamento e troca pendente de uma assinatura anterior.
+ * - Fatura de RENOVAÇÃO = mesma assinatura: `sale_date` e dia de cobrança não mudam; a troca pendente é
+ *   limpa quando a fatura já veio com o plano/ciclo pendente.
+ * - `first_paid_at` só é preenchido uma vez na história (base do arrependimento).
+ * Cortesia (`comped`) nunca é alterada.
+ */
+async function activate(q: Queryable, subscriptionid: string, invoice: Invoice, now: string = nowBillingDateTime()): Promise<void> {
+  const isNewSale = invoice.getOrigin() === InvoiceOrigin.CHECKOUT;
+  const anchor = anchorDayOf(invoice.getPeriodStart().slice(0, 10));
+  await q.query(
+    `UPDATE subscription
+        SET status = 'active',
+            current_period_end = ?,
+            planid = ?, cycle = ?, price = ?,
+            past_due_since = NULL, suspended_at = NULL,
+            first_paid_at = COALESCE(first_paid_at, ?),
+            sale_date = IF(?, ?, sale_date),
+            billing_anchor_day = IF(?, ?, COALESCE(billing_anchor_day, ?)),
+            pending_planid = IF(? OR pending_planid = ?, NULL, pending_planid),
+            pending_cycle = IF(? OR pending_cycle = ?, NULL, pending_cycle),
+            cancel_at_period_end = IF(?, 0, cancel_at_period_end),
+            canceled_at = IF(?, NULL, canceled_at),
+            cancel_reason = IF(?, NULL, cancel_reason),
+            cancel_reason_detail = IF(?, NULL, cancel_reason_detail)
+      WHERE subscriptionid = ? AND status <> 'comped'`,
+    [
+      invoice.getPeriodEnd(),
+      invoice.getPlanId(), invoice.getCycle(), invoice.getValue(),
+      now,
+      isNewSale, now,
+      isNewSale, anchor, anchor,
+      isNewSale, invoice.getPlanId(),
+      isNewSale, invoice.getCycle(),
+      isNewSale, isNewSale, isNewSale, isNewSale,
+      subscriptionid,
+    ]
+  );
+}
+
+/** 1ª recusa de uma renovação: acesso total com aviso. Em past_due/suspended, nada muda. */
+async function markPastDue(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<void> {
+  await q.query(
+    `UPDATE subscription SET status = 'past_due', past_due_since = ? WHERE subscriptionid = ? AND status = 'active'`,
+    [now, subscriptionid]
+  );
+}
+
+/** Somente leitura: tentativas esgotadas, estorno integral ou chargeback. */
+async function suspend(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<void> {
+  await q.query(
+    `UPDATE subscription SET status = 'suspended', suspended_at = ? WHERE subscriptionid = ? AND status IN ('active', 'past_due')`,
+    [now, subscriptionid]
+  );
+}
+
+/** Encerra a assinatura e cancela a fatura em aberto (se houver) com o motivo informado. */
+async function markCanceled(
+  q: Queryable,
+  subscriptionid: string,
+  invoiceReason: InvoiceCancelReasonType,
+  now: string = nowBillingDateTime()
+): Promise<void> {
+  await q.query(
+    `UPDATE subscription SET status = 'canceled', canceled_at = ?, cancel_at_period_end = 0
+      WHERE subscriptionid = ? AND status <> 'comped'`,
+    [now, subscriptionid]
+  );
+  await q.query(
+    `UPDATE subscription_payment SET status = ?, cancel_reason = ?, canceled_at = ?, next_attempt_at = NULL
+      WHERE subscriptionid = ? AND status IN (?, ?)`,
+    [InvoiceStatus.CANCELED, invoiceReason, now, subscriptionid, InvoiceStatus.ISSUED, InvoiceStatus.FAILED]
+  );
+}
+
 export {
+  activate,
+  markPastDue,
+  suspend,
+  markCanceled,
   listActivePlans,
   findSubscription,
   countActiveProfessionals,

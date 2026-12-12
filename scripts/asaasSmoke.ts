@@ -1,5 +1,5 @@
 /**
- * Smoke test manual contra o SANDBOX do Asaas (card 04, CT01–CT07).
+ * Smoke test manual contra o SANDBOX do Asaas (card 04, CT01–CT07; card 07, cartão e cobrança).
  *   npm run asaas:smoke
  * Requer ASAAS_API_URL e ASAAS_API_KEY de sandbox no .env. Cria um customer e uma subscription
  * de teste e apaga os dois no final. Recusa rodar contra produção.
@@ -99,6 +99,35 @@ async function main() {
     const seconds = (Date.now() - started) / 1000;
     // Limite: 15 s nossos; na fase de conexão o fetch do Node corta antes (~10 s). Os dois viram TIMEOUT.
     check('CT06 host sem resposta -> TIMEOUT em até ~15 s', timeout instanceof AsaasError && timeout.kind === 'TIMEOUT' && seconds >= 5 && seconds <= 16, `${timeout?.kind} em ${seconds.toFixed(1)} s`);
+
+    // Card 07: tokenização e cobrança com cartão (cartões de teste oficiais do Asaas)
+    const holder = { name: 'Fulano Smoke', email: `${tag}@example.com`, cpfCnpj: customer.cpfCnpj || randomCpf(), postalCode: '01310100', addressNumber: '150', phone: '11987654321' };
+    const card = (number: string) => ({ holderName: 'FULANO SMOKE', number, expiryMonth: '12', expiryYear: '2030', ccv: '123' });
+    const token = await gateway.tokenizeCreditCard({ customer: customer.id, creditCard: card('5263837253278275'), creditCardHolderInfo: holder, remoteIp: '187.10.10.10' });
+    check('card 07: tokenizeCreditCard -> token, bandeira e 4 dígitos', !!token.creditCardToken && token.creditCardNumber === '8275' && token.creditCardBrand === 'MASTERCARD', `${token.creditCardBrand} ${token.creditCardNumber}`);
+
+    const refusedToken = await gateway.tokenizeCreditCard({ customer: customer.id, creditCard: card('5184019740373151'), creditCardHolderInfo: holder, remoteIp: '187.10.10.10' }).catch((e) => e);
+    check('card 07: cartão de recusa é recusado já na tokenização (400)', refusedToken instanceof AsaasError && refusedToken.status === 400, refusedToken instanceof AsaasError ? `${refusedToken.code}: ${refusedToken.errors[0]?.description}` : 'aceito');
+
+    const ref = `${tag}-attempt`;
+    const charged = await gateway.createCardPayment({ customer: customer.id, value: 5, dueDate: billingDate(), description: 'Barber Admin - smoke', externalReference: ref, creditCardToken: token.creditCardToken, remoteIp: '187.10.10.10' });
+    check('card 07: createCardPayment -> CONFIRMED com netValue e comprovante', charged.status === 'CONFIRMED' && Number(charged.netValue) > 0 && !!charged.transactionReceiptUrl, `${charged.status} net ${charged.netValue}`);
+
+    const byRef = await gateway.findPaymentsByExternalReference(ref);
+    check('card 07: findPaymentsByExternalReference acha a cobrança pela remessa', byRef.length === 1 && byRef[0].id === charged.id);
+    const none = await gateway.findPaymentsByExternalReference(`${tag}-nada`);
+    check('card 07: referência sem cobrança -> lista vazia', none.length === 0);
+
+    // O sandbox recusa o estorno nos primeiros instantes após a cobrança ("tente novamente em alguns instantes").
+    let refunded: any;
+    let waited = 0;
+    for (let i = 0; i < 6; i++) {
+      refunded = await gateway.refundPayment(charged.id).catch((e) => e);
+      if (!(refunded instanceof AsaasError)) break;
+      await new Promise((r) => setTimeout(r, 10_000));
+      waited += 10;
+    }
+    check('card 07: estorno integral', !(refunded instanceof AsaasError) && ['REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS'].includes(String(refunded.status)), refunded instanceof AsaasError ? refunded.message : `${refunded.status} (após ${waited} s)`);
 
     // CT07
     const notConfigured = await withEnv({ ASAAS_API_KEY: '' }, () => gateway.getPayment('pay_x').catch((e) => e));
