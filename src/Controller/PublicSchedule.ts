@@ -4,6 +4,7 @@ import { randomUUID } from "crypto";
 import ApiResponse from "../Utils/apiResponse";
 import { isBlank, isValidCpf, isValidPhone, onlyDigits } from "../Utils/Validators";
 import { getAvailableTimes, isValidDate, isValidTime } from "../Utils/ScheduleUtils";
+import { getBarbershopAccess } from "../Middleware/subscription";
 
 
 async function getBarbershopIdBySlug(slug: string): Promise<string | null> {
@@ -26,6 +27,12 @@ async function loadBookableCategory(barbershopId: string, barberId: string, cate
     [categoryId, barbershopId, barberId]
   );
   return rows.length === 0 ? null : rows[0];
+}
+
+/** Agendamento online só funciona para barbearia com acesso completo (fora do modo somente leitura). */
+async function isBookingAvailable(barbershopId: string): Promise<boolean> {
+  const { access } = await getBarbershopAccess(barbershopId);
+  return access === "full";
 }
 
 function dbErrorResponse(res: any, err: any, message: string, code: string) {
@@ -54,6 +61,14 @@ async function getPublicBarbershop(req: any, res: any) {
     }
     const barbershop = barbershopRows[0];
 
+    if (!(await isBookingAvailable(barbershop.barbershopid))) {
+      return ApiResponse.success(res, "Agendamento online indisponível para esta barbearia", {
+        available: false,
+        barbershop,
+        barbers: [],
+      });
+    }
+
     // Só lista barbeiros ativos que tenham jornada configurada
     const barbers: any = await db.query(
       `SELECT u.userid AS barberid, u.username AS barbername
@@ -65,6 +80,7 @@ async function getPublicBarbershop(req: any, res: any) {
     );
 
     return ApiResponse.success(res, "Dados da barbearia carregados com sucesso", {
+      available: true,
       barbershop,
       barbers,
     });
@@ -85,6 +101,15 @@ async function getPublicBarber(req: any, res: any) {
   try {
     const barbershopId = await getBarbershopIdBySlug(slug);
     if (!barbershopId) return ApiResponse.error(res, "Barbearia não encontrada", "BARBERSHOP_NOT_FOUND", 404);
+
+    if (!(await isBookingAvailable(barbershopId))) {
+      return ApiResponse.success(res, "Agendamento online indisponível para esta barbearia", {
+        available: false,
+        barber: null,
+        categories: [],
+        workingWeekdays: [],
+      });
+    }
 
     const barberRows: any = await db.query(
       `SELECT u.userid AS barberid, u.username AS barbername
@@ -116,6 +141,7 @@ async function getPublicBarber(req: any, res: any) {
     );
 
     return ApiResponse.success(res, "Dados do barbeiro carregados com sucesso", {
+      available: true,
       barber: barberRows[0],
       categories,
       workingWeekdays: weekdayRows.map((r: any) => r.weekday),
@@ -140,12 +166,21 @@ async function getPublicAvailability(req: any, res: any) {
     const barbershopId = await getBarbershopIdBySlug(slug);
     if (!barbershopId) return ApiResponse.error(res, "Barbearia não encontrada", "BARBERSHOP_NOT_FOUND", 404);
 
+    if (!(await isBookingAvailable(barbershopId))) {
+      return ApiResponse.success(res, "Agendamento online indisponível para esta barbearia", {
+        available: false,
+        date,
+        barberId,
+        availableTimes: [],
+      });
+    }
+
     const category = await loadBookableCategory(barbershopId, barberId, categoryId);
     if (!category) return ApiResponse.error(res, "Serviço não encontrado para este barbeiro", "CATEGORY_NOT_FOUND", 404);
 
     const availableTimes = await getAvailableTimes(barbershopId, barberId, date, Number(category.categoryduration));
 
-    return ApiResponse.success(res, "Horários disponíveis carregados com sucesso", { date, barberId, availableTimes });
+    return ApiResponse.success(res, "Horários disponíveis carregados com sucesso", { available: true, date, barberId, availableTimes });
   } catch (err: any) {
     return dbErrorResponse(res, err, "Erro ao buscar horários disponíveis", "AVAILABILITY_FETCH_FAILED");
   }
@@ -246,6 +281,15 @@ async function createPublicAppointment(req: any, res: any) {
         "Barbearia não encontrada",
         "BARBERSHOP_NOT_FOUND",
         404
+      );
+    }
+
+    if (!(await isBookingAvailable(barbershopId))) {
+      return ApiResponse.error(
+        res,
+        "Agendamento online indisponível para esta barbearia",
+        "BOOKING_UNAVAILABLE",
+        403
       );
     }
 
