@@ -51,34 +51,15 @@ describe('AsaasGateway', () => {
     expect(req.body).toEqual({ name: 'Barbearia', cpfCnpj: CPF, email: 'dono@example.com', mobilePhone: '11987654321', externalReference: 'shop-1' });
   });
 
-  it('RF06: subscription vai como CREDIT_CARD com o externalReference (subscriptionid)', async () => {
-    fake.reply(() => ({ status: 200, body: { id: 'sub_1' } }));
-    const sub = await gateway.createSubscription({ customer: 'cus_1', value: 149.9, cycle: 'MONTHLY', nextDueDate: '2026-12-12', description: 'Premium', externalReference: 'subscription-1' });
-    expect(sub.id).toBe('sub_1');
-    expect(fake.requests[0].body).toEqual({
-      customer: 'cus_1', value: 149.9, cycle: 'MONTHLY', nextDueDate: '2026-12-12', description: 'Premium', externalReference: 'subscription-1', billingType: 'CREDIT_CARD',
-    });
-  });
-
   it.each([
     ['updateCustomer', () => gateway.updateCustomer('cus_1', { name: 'Novo' }), 'PUT', '/v3/customers/cus_1'],
     ['deleteCustomer', () => gateway.deleteCustomer('cus_1'), 'DELETE', '/v3/customers/cus_1'],
-    ['getSubscription', () => gateway.getSubscription('sub_1'), 'GET', '/v3/subscriptions/sub_1'],
-    ['updateSubscription', () => gateway.updateSubscription('sub_1', { value: 89.9, cycle: 'YEARLY', nextDueDate: '2027-01-10', updatePendingPayments: true }), 'PUT', '/v3/subscriptions/sub_1'],
-    ['deleteSubscription', () => gateway.deleteSubscription('sub_1'), 'DELETE', '/v3/subscriptions/sub_1'],
     ['getPayment', () => gateway.getPayment('pay_1'), 'GET', '/v3/payments/pay_1'],
     ['refundPayment', () => gateway.refundPayment('pay_1'), 'POST', '/v3/payments/pay_1/refund'],
   ])('%s chama %s %s', async (_name, call, method, url) => {
     fake.reply(() => ({ status: 200, body: { id: 'x', deleted: true } }));
     await call();
     expect(fake.requests[0]).toMatchObject({ method, url });
-  });
-
-  it('listSubscriptionPayments devolve as cobranças com invoiceUrl', async () => {
-    fake.reply(() => ({ status: 200, body: list([{ id: 'pay_1', status: 'PENDING', invoiceUrl: 'https://sandbox.asaas.com/i/abc' }]) }));
-    const payments = await gateway.listSubscriptionPayments('sub_1');
-    expect(fake.requests[0].url).toBe('/v3/subscriptions/sub_1/payments');
-    expect(payments[0].invoiceUrl).toContain('/i/');
   });
 
   it('findCustomerByExternalReference filtra pelo barbershopid e ignora customer excluído', async () => {
@@ -122,7 +103,7 @@ describe('AsaasGateway', () => {
 
   it('CT03: chave inválida -> AsaasError 401, mesmo com corpo vazio', async () => {
     fake.reply(() => ({ status: 401 }));
-    const err: AsaasError = await gateway.getSubscription('sub_1').catch((e) => e);
+    const err: AsaasError = await gateway.getPayment('pay_1').catch((e) => e);
     expect(err).toMatchObject({ kind: 'HTTP', status: 401, errors: [] });
   });
 
@@ -146,7 +127,7 @@ describe('AsaasGateway', () => {
 
   it('resposta 2xx sem corpo não quebra', async () => {
     fake.reply(() => ({ status: 200 }));
-    await expect(gateway.deleteSubscription('sub_1')).resolves.toBeNull();
+    await expect(gateway.deleteCustomer('cus_1')).resolves.toBeNull();
   });
 
   it('host fora do ar -> NETWORK', async () => {

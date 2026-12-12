@@ -1,8 +1,8 @@
 import { AsaasClient, chargeTimeoutFromEnv } from './AsaasClient';
 import {
-  AsaasCardToken, AsaasCustomer, AsaasList, AsaasNotification, AsaasPayment, AsaasSubscription,
-  CreateCardPaymentInput, CreateCustomerInput, CreateSubscriptionInput, DeleteResult, NotificationUpdate,
-  TokenizeCardInput, UpdateCustomerInput, UpdateSubscriptionInput,
+  AsaasCardToken, AsaasCustomer, AsaasList, AsaasNotification, AsaasPayment,
+  CreateCardPaymentInput, CreateCustomerInput, DeleteResult, NotificationUpdate,
+  TokenizeCardInput, UpdateCustomerInput,
 } from './types';
 
 /**
@@ -19,13 +19,6 @@ export interface PaymentGateway {
   findCustomerByExternalReference(externalReference: string): Promise<AsaasCustomer | null>;
   keepOnlyEmailNotifications(customerId: string): Promise<void>;
   listCustomerNotifications(customerId: string): Promise<AsaasNotification[]>;
-
-  createSubscription(input: CreateSubscriptionInput): Promise<AsaasSubscription>;
-  getSubscription(id: string): Promise<AsaasSubscription>;
-  findSubscriptionsByExternalReference(externalReference: string): Promise<AsaasSubscription[]>;
-  updateSubscription(id: string, data: UpdateSubscriptionInput): Promise<AsaasSubscription>;
-  deleteSubscription(id: string): Promise<DeleteResult>;
-  listSubscriptionPayments(id: string): Promise<AsaasPayment[]>;
 
   getPayment(id: string): Promise<AsaasPayment>;
   /** Sem `value`: estorno integral. */
@@ -92,40 +85,6 @@ export class AsaasGateway implements PaymentGateway {
       phoneCallEnabledForCustomer: false,
     }));
     await this.client.request('PUT', '/notifications/batch', { customer: customerId, notifications: updates });
-  }
-
-  /* ----------------------------- Subscription ----------------------------- */
-
-  createSubscription(input: CreateSubscriptionInput): Promise<AsaasSubscription> {
-    return this.client.request('POST', '/subscriptions', { ...input, billingType: 'CREDIT_CARD' });
-  }
-
-  getSubscription(id: string): Promise<AsaasSubscription> {
-    return this.client.request('GET', `/subscriptions/${enc(id)}`);
-  }
-
-  /**
-   * Assinaturas (não excluídas) com o externalReference informado (o subscriptionid local).
-   * Usado para achar uma assinatura criada por um POST que deu timeout.
-   */
-  async findSubscriptionsByExternalReference(externalReference: string): Promise<AsaasSubscription[]> {
-    const list = await this.client.request<AsaasList<AsaasSubscription>>(
-      'GET', `/subscriptions?externalReference=${enc(externalReference)}&limit=100`
-    );
-    return list.data.filter((s) => !s.deleted);
-  }
-
-  updateSubscription(id: string, data: UpdateSubscriptionInput): Promise<AsaasSubscription> {
-    return this.client.request('PUT', `/subscriptions/${enc(id)}`, data);
-  }
-
-  deleteSubscription(id: string): Promise<DeleteResult> {
-    return this.client.request('DELETE', `/subscriptions/${enc(id)}`);
-  }
-
-  async listSubscriptionPayments(id: string): Promise<AsaasPayment[]> {
-    const list = await this.client.request<AsaasList<AsaasPayment>>('GET', `/subscriptions/${enc(id)}/payments`);
-    return list.data;
   }
 
   /* -------------------------------- Payment ------------------------------- */

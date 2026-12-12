@@ -14,6 +14,16 @@ app.use(json());
 app.use(cors());
 app.use(routes);
 
+// Corpo JSON inválido: responde 400 sem logar. A mensagem do parser traz um trecho do corpo,
+// que no checkout pode ter dados de cartão (card 08, RF09).
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.type === 'entity.parse.failed') {
+        return res.status(400).json({ success: false, message: 'Corpo da requisição inválido.', error: 'INVALID_JSON' });
+    }
+    console.error('Unhandled error:', err?.message ?? 'erro desconhecido');
+    return res.status(500).json({ success: false, message: 'Erro interno.', error: 'INTERNAL_ERROR' });
+});
+
 // Só sobe o servidor quando este arquivo é a entrada (npm run dev / npm start).
 // Os testes importam o `app` sem abrir porta.
 if (require.main === module) {

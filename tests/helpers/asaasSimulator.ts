@@ -1,11 +1,13 @@
+import { randomUUID } from 'crypto';
 import { FakeAsaas, RecordedRequest, Reply } from './fakeAsaas';
 
+const RUN = randomUUID().slice(0, 8);
+
 /**
- * Simulador com estado do Asaas (customers, subscriptions, payments, notifications) sobre o FakeAsaas.
+ * Simulador com estado do Asaas (customers, tokens, payments, notifications) sobre o FakeAsaas.
  * Permite injetar falhas e atrasos por rota para testar timeouts e compensações.
  */
 type Customer = { id: string; name: string; email?: string; cpfCnpj: string; mobilePhone?: string; phone?: string; externalReference: string; deleted: boolean };
-type Subscription = { id: string; customer: string; value: number; cycle: string; nextDueDate: string; billingType: string; description: string; externalReference: string; status: string; deleted: boolean };
 type Payment = {
   id: string; customer: string; subscription: string | null; value: number; status: string; billingType: string; dueDate: string;
   invoiceUrl: string; externalReference: string | null; deleted: boolean; paymentDate: string | null; confirmedDate: string | null;
@@ -23,7 +25,6 @@ type Override = { match: (r: RecordedRequest) => boolean; reply: Reply; afterApp
 
 export class AsaasSimulator {
   customers = new Map<string, Customer>();
-  subscriptions = new Map<string, Subscription>();
   payments = new Map<string, Payment>();
   notificationBatches: any[] = [];
   tokens = new Map<string, Token>();
@@ -31,8 +32,6 @@ export class AsaasSimulator {
   chargeQueue: ChargeBehavior[] = [];
   /** Tokens cujas cobranças são sempre recusadas (ex.: cartão sem limite). */
   refusingTokens = new Set<string>();
-  /** Se falso, a assinatura nasce sem cobrança (simula geração assíncrona). */
-  generatePayments = true;
   private seq = 0;
   private overrides: Override[] = [];
 
@@ -42,14 +41,12 @@ export class AsaasSimulator {
 
   reset(): void {
     this.customers.clear();
-    this.subscriptions.clear();
     this.payments.clear();
     this.notificationBatches = [];
     this.tokens.clear();
     this.chargeQueue = [];
     this.refusingTokens.clear();
     this.overrides = [];
-    this.generatePayments = true;
     this.fake.delayMs = 0;
     this.fake.reset();
     this.fake.reply((req) => this.handle(req));
@@ -64,34 +61,14 @@ export class AsaasSimulator {
     return this.fake.requests.filter((r) => r.method === method && path.test(r.url));
   }
 
-  activeSubscriptions(): Subscription[] {
-    return [...this.subscriptions.values()].filter((s) => !s.deleted);
-  }
-
-  addPaymentFor(subscriptionId: string, status: string): Payment {
-    const sub = this.subscriptions.get(subscriptionId)!;
-    const p = this.newPayment(sub);
-    p.status = status;
-    return p;
-  }
-
   /** Cobranças com cartão criadas pelo motor (POST /payments). */
   cardPayments(): Payment[] {
     return [...this.payments.values()].filter((p) => p.subscription === null);
   }
 
+  /** Ids únicos na execução inteira: os arquivos de teste compartilham o banco (índices únicos por id do Asaas). */
   private id(prefix: string): string {
-    return `${prefix}_sim${++this.seq}`;
-  }
-
-  private newPayment(sub: Subscription): Payment {
-    const p: Payment = {
-      id: this.id('pay'), customer: sub.customer, subscription: sub.id, value: sub.value, status: 'PENDING', billingType: 'CREDIT_CARD',
-      dueDate: sub.nextDueDate, invoiceUrl: `https://sandbox.asaas.com/i/${this.seq}`, externalReference: null, deleted: false,
-      paymentDate: null, confirmedDate: null, netValue: null,
-    };
-    this.payments.set(p.id, p);
-    return p;
+    return `${prefix}_sim${RUN}${++this.seq}`;
   }
 
   private list<T>(data: T[]) {
@@ -137,34 +114,6 @@ export class AsaasSimulator {
     if (req.method === 'PUT' && path === '/notifications/batch') {
       this.notificationBatches.push(req.body);
       return { status: 200, body: this.list([]) };
-    }
-
-    // subscriptions
-    if (req.method === 'POST' && path === '/subscriptions') {
-      const s: Subscription = { id: this.id('sub'), status: 'ACTIVE', deleted: false, ...req.body };
-      this.subscriptions.set(s.id, s);
-      if (this.generatePayments) this.newPayment(s);
-      return { status: 200, body: s };
-    }
-    if (req.method === 'GET' && path === '/subscriptions') {
-      const ref = params.get('externalReference');
-      return { status: 200, body: this.list([...this.subscriptions.values()].filter((s) => !ref || s.externalReference === ref)) };
-    }
-    if (seg[0] === 'subscriptions' && seg[2] === 'payments') {
-      const s = this.subscriptions.get(seg[1]);
-      if (!s) return { status: 404, body: { errors: [{ code: 'not_found', description: 'Assinatura não encontrada' }] } };
-      return { status: 200, body: this.list([...this.payments.values()].filter((p) => p.subscription === s.id && !p.deleted)) };
-    }
-    if (seg[0] === 'subscriptions' && seg.length === 2) {
-      const s = this.subscriptions.get(seg[1]);
-      if (!s || (s.deleted && req.method === 'DELETE')) return { status: 404, body: { errors: [{ code: 'not_found', description: 'Assinatura não encontrada' }] } };
-      if (req.method === 'PUT') Object.assign(s, req.body);
-      if (req.method === 'DELETE') {
-        s.deleted = true;
-        for (const p of this.payments.values()) if (p.subscription === s.id && p.status === 'PENDING') p.deleted = true;
-        return { status: 200, body: { id: s.id, deleted: true } };
-      }
-      return { status: 200, body: s };
     }
 
     // cartão de crédito

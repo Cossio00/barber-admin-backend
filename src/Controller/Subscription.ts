@@ -1,6 +1,7 @@
 import ApiResponse from "../Utils/apiResponse";
 import { getSubscriptionDetails, listActivePlans } from "../Service/SubscriptionService";
-import { CheckoutError, checkoutService } from "../Service/CheckoutService";
+import { BillingError } from "../Service/BillingError";
+import { checkoutService, PaymentRefusedError } from "../Service/CheckoutService";
 
 async function getPlans(req: any, res: any) {
   try {
@@ -30,22 +31,37 @@ async function getSubscription(req: any, res: any) {
   }
 }
 
+/** IP de quem está na tela (sem o prefixo IPv6 de endereços IPv4). Atrás de proxy, depende de `trust proxy`. */
+function clientIp(req: any): string {
+  const ip = String(req.ip || req.socket?.remoteAddress || "");
+  return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+}
+
+/**
+ * POST /subscription/checkout (card 08). O corpo pode ter dados de cartão: nunca é logado, nem em erro.
+ * 200 aprovado · 202 em análise / em confirmação · 402 recusado.
+ */
 async function checkout(req: any, res: any) {
   try {
+    const body = req.body ?? {};
     const result = await checkoutService.checkout({
       barbershopid: req.barbershopid,
       userid: req.user?.userId,
-      planid: req.body?.planid,
-      cycle: req.body?.cycle,
-      cpfCnpj: req.body?.cpfCnpj,
+      planid: body.planid,
+      cycle: body.cycle,
+      cpfCnpj: body.cpfCnpj,
+      card: body.card,
+      holder: body.holder,
+      remoteIp: clientIp(req),
     });
-    return ApiResponse.success(res, "Assinatura criada. Conclua o pagamento.", result);
+    const { message, ...data } = result;
+    return ApiResponse.success(res, message, data, result.result === "APPROVED" ? 200 : 202);
   } catch (err: any) {
-    if (err instanceof CheckoutError) {
-      return ApiResponse.error(res, err.message, err.code, err.httpStatus);
+    if (err instanceof BillingError) {
+      return ApiResponse.error(res, err.message, err.code, err.httpStatus, err instanceof PaymentRefusedError ? err.data : null);
     }
-    console.error("Error on subscription checkout:", err?.message ?? err);
-    return ApiResponse.error(res, "Erro interno ao gerar a assinatura", "CHECKOUT_FAILED", 500);
+    console.error("Error on subscription checkout:", err?.message ?? "erro desconhecido");
+    return ApiResponse.error(res, "Erro interno ao processar a assinatura", "CHECKOUT_FAILED", 500);
   }
 }
 

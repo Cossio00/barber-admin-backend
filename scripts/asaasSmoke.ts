@@ -44,7 +44,6 @@ async function main() {
 
   const tag = `smoke-${Date.now()}`;
   let customerId: string | null = null;
-  let subscriptionId: string | null = null;
 
   try {
     // CT01
@@ -70,28 +69,8 @@ async function main() {
     check('CT02 CPF inválido -> AsaasError 400 com code e description', invalid instanceof AsaasError && invalid.status === 400 && cpfError, invalid instanceof AsaasError ? `${invalid.status} ${invalid.code}: ${invalid.errors[0]?.description}` : String(invalid));
 
     // CT03
-    const unauthorized = await withEnv({ ASAAS_API_KEY: '$aact_hmlg_chave_invalida' }, () => gateway.getSubscription('sub_inexistente').catch((e) => e));
+    const unauthorized = await withEnv({ ASAAS_API_KEY: '$aact_hmlg_chave_invalida' }, () => gateway.getPayment('pay_inexistente').catch((e) => e));
     check('CT03 chave inválida -> AsaasError 401', unauthorized instanceof AsaasError && unauthorized.status === 401, unauthorized instanceof AsaasError ? `${unauthorized.status} ${unauthorized.code ?? ''}` : String(unauthorized));
-
-    // CT04
-    const subscription = await gateway.createSubscription({ customer: customer.id, value: 149.9, cycle: 'MONTHLY', nextDueDate: billingDate(), description: 'Barber Admin - Premium (smoke)', externalReference: `${tag}-sub` });
-    subscriptionId = subscription.id;
-    check('CT04 createSubscription -> sub_... (CREDIT_CARD)', subscription.id.startsWith('sub_') && subscription.billingType === 'CREDIT_CARD', `${subscription.id} ${subscription.status}`);
-
-    const fetched = await gateway.getSubscription(subscription.id);
-    check('getSubscription', fetched.id === subscription.id && fetched.externalReference === `${tag}-sub`);
-
-    // CT05
-    const payments = await gateway.listSubscriptionPayments(subscription.id);
-    const first = payments[0];
-    check('CT05 listSubscriptionPayments -> 1ª cobrança com invoiceUrl', !!first?.invoiceUrl, first ? `${first.id} ${first.status} vence ${first.dueDate}` : 'nenhuma cobrança');
-    if (first) {
-      const payment = await gateway.getPayment(first.id);
-      check('getPayment', payment.id === first.id && payment.subscription === subscription.id);
-    }
-
-    const changed = await gateway.updateSubscription(subscription.id, { value: 89.9, updatePendingPayments: true });
-    check('updateSubscription (valor)', Number(changed.value) === 89.9);
 
     // CT06 (prazo real de 15 s, host que não responde)
     const started = Date.now();
@@ -115,6 +94,8 @@ async function main() {
 
     const byRef = await gateway.findPaymentsByExternalReference(ref);
     check('card 07: findPaymentsByExternalReference acha a cobrança pela remessa', byRef.length === 1 && byRef[0].id === charged.id);
+    const fetchedPayment = await gateway.getPayment(charged.id);
+    check('getPayment', fetchedPayment.id === charged.id && fetchedPayment.externalReference === ref);
     const none = await gateway.findPaymentsByExternalReference(`${tag}-nada`);
     check('card 07: referência sem cobrança -> lista vazia', none.length === 0);
 
@@ -133,10 +114,6 @@ async function main() {
     const notConfigured = await withEnv({ ASAAS_API_KEY: '' }, () => gateway.getPayment('pay_x').catch((e) => e));
     check('CT07 sem chave -> mensagem clara', notConfigured instanceof AsaasError && notConfigured.message === NOT_CONFIGURED_MESSAGE);
   } finally {
-    if (subscriptionId) {
-      const del = await gateway.deleteSubscription(subscriptionId).catch((e) => e);
-      check('limpeza: deleteSubscription', del?.deleted === true);
-    }
     if (customerId) {
       const del = await gateway.deleteCustomer(customerId).catch((e) => e);
       check('limpeza: deleteCustomer', del?.deleted === true);

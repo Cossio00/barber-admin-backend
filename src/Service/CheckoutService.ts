@@ -1,71 +1,96 @@
 import { randomUUID } from "crypto";
-import db from "../dbConfig/db";
-import { AsaasError, AsaasPayment, paymentGateway, PaymentGateway } from "../Integration/Asaas";
+import db, { TransactionClient } from "../dbConfig/db";
+import { paymentGateway, PaymentGateway } from "../Integration/Asaas";
+import { Invoice } from "../Model/Invoice";
+import { PaymentCard } from "../Model/PaymentCard";
 import { Plan } from "../Model/Plan";
 import { Subscription } from "../Model/Subscription";
-import { billingDate, computeBillingPeriod, firstPaidPeriodStart, nowBillingDateTime } from "../Utils/BillingDates";
-import { InvoiceCancelReason, InvoiceOrigin, InvoiceStatus, mapAsaasPaymentStatus } from "../Utils/InvoiceStatus";
+import { BillingCycleType, billingDate, computeBillingPeriod, firstPaidPeriodStart, nowBillingDateTime } from "../Utils/BillingDates";
+import { AttemptOrigin, AttemptResult, InvoiceCancelReason, InvoiceOrigin, InvoiceStatus, UNRESOLVED_ATTEMPT_RESULTS } from "../Utils/InvoiceStatus";
 import { SubscriptionStatus } from "../Utils/SubscriptionStatus";
-import { isValidCpfCnpj, onlyDigits } from "../Utils/Validators";
-import { AsaasCustomerService } from "./AsaasCustomerService";
+import { BillingEngine, billingEngine } from "./BillingEngine";
+import { BillingError } from "./BillingError";
+import { CardInput, CardService, HolderInput, validateCardInput } from "./CardService";
 import { countActiveProfessionals, getOrCreateSubscription, invalidateSubscriptionCache } from "./SubscriptionService";
 
 /**
- * Checkout da assinatura (card 05): transforma o trial (ou uma assinatura encerrada) em assinatura paga
- * no Asaas e devolve o link da 1ª fatura. Os dados do cartão nunca passam pelo servidor.
+ * Checkout da assinatura (card 08): cobra o 1º período na hora, no cartão dos dados de pagamento.
  *
- * O status local NÃO muda aqui: só o webhook de pagamento confirmado (card 06) ativa a assinatura.
+ * Fluxo: valida → lock da barbearia → regras → embarque do cartão (se veio no corpo) → fatura do 1º período
+ * (cria ou reaproveita) → BillingEngine.charge (origem CHECKOUT). O motor grava a remessa e, aprovada,
+ * marca a fatura como paga e ativa a assinatura na mesma transação.
+ *
+ * Número, validade e CVV só existem em memória até a tokenização (CardService).
  */
-
-export type BillingCycle = "MONTHLY" | "YEARLY";
 
 export type CheckoutInput = {
   barbershopid: string;
   userid: string;
   planid: unknown;
   cycle: unknown;
-  cpfCnpj: unknown;
+  /** Só com o embarque junto: CPF/CNPJ da barbearia (pagador). */
+  cpfCnpj?: unknown;
+  card?: CardInput;
+  holder?: HolderInput;
+  /** IP de quem está na tela, enviado ao Asaas na tokenização e na cobrança. */
+  remoteIp: string;
 };
 
-export type CheckoutResult = { invoiceUrl: string; status: string };
+/** Resultado para a tela. PROCESSING = o Asaas não respondeu a tempo; a confirmação vem depois. */
+export type CheckoutResultType = "APPROVED" | "PENDING_ANALYSIS" | "PROCESSING";
 
-/** Erro de regra de negócio do checkout, já com o status HTTP adequado. */
-export class CheckoutError extends Error {
-  constructor(
-    readonly httpStatus: number,
-    readonly code: string,
-    message: string
-  ) {
-    super(message);
-    this.name = "CheckoutError";
+export type CheckoutResult = {
+  result: CheckoutResultType;
+  message: string;
+  status: string;
+  current_period_end?: string | null;
+  card?: { brand: string | null; last4: string | null };
+};
+
+/** Recusa da cobrança: 402 com `data.result = REFUSED`. */
+export class PaymentRefusedError extends BillingError {
+  readonly data = { result: "REFUSED" };
+  constructor(message: string) {
+    super(402, "PAYMENT_REFUSED", message);
+    this.name = "PaymentRefusedError";
   }
 }
 
-const CYCLES: BillingCycle[] = ["MONTHLY", "YEARLY"];
-const PAID_STATUSES = new Set(["CONFIRMED", "RECEIVED", "RECEIVED_IN_CASH"]);
-/** Status que ainda têm uma assinatura vigente: o caminho é a troca de plano (card 11). */
+const CYCLES: BillingCycleType[] = ["MONTHLY", "YEARLY"];
+/** Status que ainda têm uma assinatura vigente: o caminho é a troca de plano (card 13). */
 const ALREADY_SUBSCRIBED = new Set<string>([SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE]);
-const FIRST_PAYMENT_ATTEMPTS = 4;
-const FIRST_PAYMENT_RETRY_MS = 750;
+const UNRESOLVED = [...UNRESOLVED_ATTEMPT_RESULTS];
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const MESSAGES = {
+  APPROVED: "Pagamento aprovado. Assinatura ativa.",
+  PENDING_ANALYSIS: "Pagamento em análise. Avisaremos assim que for confirmado.",
+  PROCESSING: "Estamos confirmando seu pagamento. Atualize a página em alguns instantes.",
+  ERROR: "Não foi possível processar o pagamento agora. Tente novamente em instantes.",
+  PENDING_INVOICE: "Já existe um pagamento sendo confirmado. Aguarde alguns instantes e atualize a página.",
+};
+
+type ValidInput = { plan: Plan; cycle: BillingCycleType; withCard: boolean };
 
 export class CheckoutService {
-  private readonly customers: AsaasCustomerService;
+  private readonly cards: CardService;
 
-  constructor(private readonly gateway: PaymentGateway = paymentGateway) {
-    this.customers = new AsaasCustomerService(gateway);
+  constructor(
+    private readonly gateway: PaymentGateway = paymentGateway,
+    private readonly engine: BillingEngine = billingEngine
+  ) {
+    this.cards = new CardService(gateway);
   }
 
   async checkout(input: CheckoutInput): Promise<CheckoutResult> {
-    const { cycle, cpfCnpj, plan } = await this.validate(input);
+    const valid = await this.validate(input);
+    if (!this.gateway.isConfigured()) {
+      throw new BillingError(503, "PAYMENT_NOT_CONFIGURED", "Integração de pagamento não configurada.");
+    }
 
-    // Uma barbearia, um checkout por vez: impede duas assinaturas no Asaas por clique duplo.
-    const locked = await db.withLock(`checkout:${input.barbershopid}`, 0, () =>
-      this.run(input.barbershopid, input.userid, plan, cycle, cpfCnpj)
-    );
+    // Uma barbearia, um checkout por vez: impede duas faturas/cobranças por clique duplo.
+    const locked = await db.withLock(`checkout:${input.barbershopid}`, 0, () => this.run(input, valid));
     if (!locked.acquired) {
-      throw new CheckoutError(409, "CHECKOUT_IN_PROGRESS", "Já existe um checkout em andamento para esta barbearia. Aguarde alguns segundos.");
+      throw new BillingError(409, "CHECKOUT_IN_PROGRESS", "Já existe um checkout em andamento para esta barbearia. Aguarde alguns segundos.");
     }
     return locked.result;
   }
@@ -74,31 +99,31 @@ export class CheckoutService {
   /* Validações (antes de qualquer chamada ao Asaas)                         */
   /* ----------------------------------------------------------------------- */
 
-  private async validate(input: CheckoutInput): Promise<{ cycle: BillingCycle; cpfCnpj: string; plan: Plan }> {
-    if (typeof input.cycle !== "string" || !CYCLES.includes(input.cycle as BillingCycle)) {
-      throw new CheckoutError(400, "INVALID_CYCLE", "Ciclo inválido. Use MONTHLY ou YEARLY.");
-    }
-    if (!isValidCpfCnpj(input.cpfCnpj)) {
-      throw new CheckoutError(400, "INVALID_CPF_CNPJ", "CPF ou CNPJ inválido.");
+  private async validate(input: CheckoutInput): Promise<ValidInput> {
+    if (typeof input.cycle !== "string" || !CYCLES.includes(input.cycle as BillingCycleType)) {
+      throw new BillingError(400, "INVALID_CYCLE", "Ciclo inválido. Use MONTHLY ou YEARLY.");
     }
     if (typeof input.planid !== "string" || !input.planid) {
-      throw new CheckoutError(400, "INVALID_PLAN", "Plano inválido.");
+      throw new BillingError(400, "INVALID_PLAN", "Plano inválido.");
     }
+
+    // Embarque junto: qualquer dado de cartão no corpo exige o conjunto completo (cartão, titular e CPF/CNPJ).
+    const withCard = input.card !== undefined || input.holder !== undefined;
+    if (withCard) validateCardInput({ cpfCnpj: input.cpfCnpj, card: input.card, holder: input.holder });
 
     const rows: any = await db.query(`SELECT * FROM plan WHERE planid = ? AND active = 1`, [input.planid]);
     if (rows.length === 0) {
-      throw new CheckoutError(400, "INVALID_PLAN", "Plano inválido ou indisponível.");
+      throw new BillingError(400, "INVALID_PLAN", "Plano inválido ou indisponível.");
     }
-
-    return { cycle: input.cycle as BillingCycle, cpfCnpj: onlyDigits(input.cpfCnpj), plan: new Plan(rows[0]) };
+    return { plan: new Plan(rows[0]), cycle: input.cycle as BillingCycleType, withCard };
   }
 
   private async assertCanCheckout(sub: Subscription, plan: Plan, barbershopid: string): Promise<void> {
     if (sub.getStatus() === SubscriptionStatus.COMPED) {
-      throw new CheckoutError(409, "COMPED_ACCOUNT", "Conta cortesia não precisa de assinatura.");
+      throw new BillingError(409, "COMPED_ACCOUNT", "Conta cortesia não precisa de assinatura.");
     }
     if (ALREADY_SUBSCRIBED.has(sub.getStatus())) {
-      throw new CheckoutError(409, "ALREADY_SUBSCRIBED", "Barbearia já possui assinatura ativa. Use troca de plano.");
+      throw new BillingError(409, "ALREADY_SUBSCRIBED", "Barbearia já possui assinatura ativa. Use troca de plano.");
     }
 
     const maxBarbers = plan.getMaxBarbers();
@@ -106,7 +131,7 @@ export class CheckoutService {
       const active = await countActiveProfessionals(barbershopid);
       if (active > maxBarbers) {
         const excess = active - maxBarbers;
-        throw new CheckoutError(409, "PLAN_TOO_SMALL", `Desative ${excess} profissional(is) ou escolha um plano maior.`);
+        throw new BillingError(409, "PLAN_TOO_SMALL", `Desative ${excess} profissional(is) ou escolha um plano maior.`);
       }
     }
   }
@@ -115,159 +140,131 @@ export class CheckoutService {
   /* Fluxo                                                                   */
   /* ----------------------------------------------------------------------- */
 
-  private async run(barbershopid: string, userid: string, plan: Plan, cycle: BillingCycle, cpfCnpj: string): Promise<CheckoutResult> {
-    const sub = await getOrCreateSubscription(barbershopid);
-    await this.assertCanCheckout(sub, plan, barbershopid);
-
+  private async run(input: CheckoutInput, { plan, cycle, withCard }: ValidInput): Promise<CheckoutResult> {
+    const { barbershopid } = input;
     try {
-      const customerId = await this.customers.ensureCustomer(sub, barbershopid, userid, cpfCnpj);
-      await this.removePreviousAttempt(sub);
+      // Uma cobrança anterior sem resposta (timeout, análise de risco) pode ter sido aprovada: resolve antes
+      // de decidir qualquer coisa, para não cancelar uma fatura que acabou de ser paga nem cobrar em dobro.
+      await this.settlePendingCharges(barbershopid);
 
-      const value = cycle === "YEARLY" ? plan.getPriceYearly() : plan.getPriceMonthly();
-      const asaasSubscriptionId = await this.createAsaasSubscription(sub, customerId, plan, cycle, value);
+      const sub = await getOrCreateSubscription(barbershopid);
+      await this.assertCanCheckout(sub, plan, barbershopid);
 
-      // Grava os ids antes de buscar a fatura: se algo falhar daqui em diante, o próximo checkout
-      // sabe qual assinatura do Asaas remover (sem recorrência duplicada).
-      try {
-        await db.query(
-          `UPDATE subscription
-              SET asaas_subscription_id = ?, planid = ?, cycle = ?, price = ?, pending_planid = NULL, pending_cycle = NULL
-            WHERE subscriptionid = ?`,
-          [asaasSubscriptionId, plan.getPlanId(), cycle, value, sub.getSubscriptionId()]
-        );
-      } catch (err) {
-        await this.gateway.deleteSubscription(asaasSubscriptionId).catch(() => undefined);
-        throw err;
+      let card: PaymentCard | null;
+      if (withCard) {
+        card = await this.cards.saveCard({
+          barbershopid, userid: input.userid, cpfCnpj: input.cpfCnpj, card: input.card, holder: input.holder, remoteIp: input.remoteIp,
+        });
+      } else {
+        card = await this.cards.getActiveCard(barbershopid);
+        if (!card) throw new BillingError(409, "NO_PAYMENT_METHOD", "Cadastre os dados de pagamento para assinar.");
       }
 
-      const payment = await this.fetchFirstPayment(asaasSubscriptionId);
-      await this.upsertPayment(sub, plan, cycle, payment);
+      const paymentid = await this.prepareInvoice(sub, plan, cycle);
+      const outcome = await this.engine.charge(paymentid, AttemptOrigin.CHECKOUT, { remoteIp: input.remoteIp });
 
-      return { invoiceUrl: payment.invoiceUrl, status: sub.getStatus() };
-    } catch (err) {
-      throw toCheckoutError(err);
+      switch (outcome.result) {
+        case AttemptResult.APPROVED: {
+          const fresh = await getOrCreateSubscription(barbershopid);
+          return {
+            result: "APPROVED",
+            message: MESSAGES.APPROVED,
+            status: fresh.getStatus(),
+            current_period_end: fresh.getCurrentPeriodEnd(),
+            card: { brand: card.getBrand(), last4: card.getLast4() },
+          };
+        }
+        case AttemptResult.REFUSED:
+          throw new PaymentRefusedError(outcome.message ?? "Pagamento não autorizado.");
+        case AttemptResult.PENDING_ANALYSIS:
+          return { result: "PENDING_ANALYSIS", message: MESSAGES.PENDING_ANALYSIS, status: sub.getStatus() };
+        case AttemptResult.TIMEOUT:
+        case AttemptResult.PROCESSING:
+          return { result: "PROCESSING", message: MESSAGES.PROCESSING, status: sub.getStatus() };
+        default:
+          // ERROR: a cobrança com certeza não passou; fatura e assinatura não mudam (decisão "j").
+          throw new BillingError(502, "PAYMENT_PROVIDER_ERROR", MESSAGES.ERROR);
+      }
     } finally {
       invalidateSubscriptionCache(barbershopid);
     }
   }
 
   /**
-   * Remove a assinatura do Asaas de uma tentativa anterior (ou de uma assinatura encerrada/suspensa),
-   * para não existirem duas recorrências. Se ela tiver um pagamento confirmado que o sistema ainda não
-   * registrou (webhook a caminho), não remove: o pagamento está sendo processado.
+   * Reconcilia as remessas sem resposta definitiva das faturas em aberto da barbearia. Se alguma continuar
+   * sem resposta, o checkout para aqui (409): trocar de plano agora cancelaria uma fatura que ainda pode
+   * ser aprovada.
    */
-  private async removePreviousAttempt(sub: Subscription): Promise<void> {
-    const previousId = sub.getAsaasSubscriptionId();
-    if (!previousId) return;
+  private async settlePendingCharges(barbershopid: string): Promise<void> {
+    const sql = `SELECT a.attemptid FROM billing_attempt a
+                   JOIN subscription_payment p ON p.paymentid = a.paymentid
+                   JOIN subscription s ON s.subscriptionid = p.subscriptionid
+                  WHERE s.barbershopid = ? AND p.status IN (?, ?) AND a.result IN (${UNRESOLVED.map(() => "?").join(", ")})`;
+    const params = [barbershopid, InvoiceStatus.ISSUED, InvoiceStatus.FAILED, ...UNRESOLVED];
 
-    let payments: AsaasPayment[];
-    try {
-      payments = await this.gateway.listSubscriptionPayments(previousId);
-    } catch (err) {
-      if (err instanceof AsaasError && err.status === 404) return; // já não existe no Asaas
-      throw err;
+    const pending: any = await db.query(sql, params);
+    if (pending.length === 0) return;
+    for (const row of pending) {
+      await this.engine.reconcile(row.attemptid);
     }
-
-    const paidIds = payments.filter((p) => PAID_STATUSES.has(String(p.status))).map((p) => p.id);
-    if (paidIds.length > 0) {
-      // db.query usa prepared statements, que não expandem arrays: um "?" por id.
-      const recorded: any = await db.query(
-        `SELECT asaas_payment_id FROM subscription_payment WHERE paid_at IS NOT NULL AND asaas_payment_id IN (${paidIds.map(() => "?").join(", ")})`,
-        paidIds
-      );
-      const recordedIds = new Set(recorded.map((r: any) => r.asaas_payment_id));
-      if (paidIds.some((id) => !recordedIds.has(id))) {
-        throw new CheckoutError(409, "PAYMENT_PROCESSING", "Já existe um pagamento confirmado sendo processado. Aguarde alguns minutos e atualize a página.");
-      }
+    if (((await db.query(sql, params)) as any[]).length > 0) {
+      throw new BillingError(409, "PAYMENT_PROCESSING", MESSAGES.PENDING_INVOICE);
     }
-
-    await this.gateway.deleteSubscription(previousId).catch((err) => {
-      if (err instanceof AsaasError && err.status === 404) return;
-      throw err;
-    });
-  }
-
-  /** Cria a assinatura no Asaas. Num timeout/erro de rede, procura e remove a que possa ter sido criada. */
-  private async createAsaasSubscription(sub: Subscription, customer: string, plan: Plan, cycle: BillingCycle, value: number): Promise<string> {
-    const externalReference = sub.getSubscriptionId();
-    try {
-      const created = await this.gateway.createSubscription({
-        customer,
-        value,
-        cycle,
-        nextDueDate: billingDate(), // 1ª cobrança hoje: o cartão é capturado na fatura hospedada
-        description: `Barber Admin - Plano ${plan.getName()} (${cycle === "YEARLY" ? "anual" : "mensal"})`,
-        externalReference,
-      });
-      return created.id;
-    } catch (err) {
-      if (err instanceof AsaasError && (err.kind === "TIMEOUT" || err.kind === "NETWORK")) {
-        const orphans = await this.gateway.findSubscriptionsByExternalReference(externalReference).catch(() => []);
-        for (const orphan of orphans) {
-          await this.gateway.deleteSubscription(orphan.id).catch(() => undefined);
-        }
-      }
-      throw err;
-    }
-  }
-
-  /** A 1ª cobrança costuma existir logo após criar a assinatura; repete a consulta algumas vezes por segurança. */
-  private async fetchFirstPayment(asaasSubscriptionId: string): Promise<AsaasPayment> {
-    for (let attempt = 1; attempt <= FIRST_PAYMENT_ATTEMPTS; attempt++) {
-      const payments = await this.gateway.listSubscriptionPayments(asaasSubscriptionId);
-      const first = [...payments].sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
-      if (first?.invoiceUrl) return first;
-      if (attempt < FIRST_PAYMENT_ATTEMPTS) await sleep(FIRST_PAYMENT_RETRY_MS);
-    }
-    throw new CheckoutError(502, "INVOICE_NOT_READY", "A fatura ainda está sendo gerada. Tente novamente em instantes.");
   }
 
   /**
-   * Grava a fatura do 1º período (formato do card 06). Transitório até o card 08, que troca a assinatura do
-   * Asaas pela cobrança própria. Numa transação: a fatura de checkout de uma tentativa anterior vira
-   * CANCELED (CHECKOUT_REPLACED), porque o banco só aceita uma fatura em aberto por assinatura.
+   * Fatura do 1º período, numa transação:
+   * - fatura de checkout em aberto com o mesmo plano, ciclo, valor e período → reaproveita (nova remessa);
+   * - qualquer outra fatura em aberto (outro plano, renovação de uma assinatura suspensa) → CANCELED
+   *   (CHECKOUT_REPLACED), porque o banco só aceita uma fatura em aberto por assinatura.
    */
-  private async upsertPayment(sub: Subscription, plan: Plan, cycle: BillingCycle, payment: AsaasPayment): Promise<void> {
+  private async prepareInvoice(sub: Subscription, plan: Plan, cycle: BillingCycleType): Promise<string> {
     const now = nowBillingDateTime();
+    const value = cycle === "YEARLY" ? plan.getPriceYearly() : plan.getPriceMonthly();
     const start = firstPaidPeriodStart(sub.getTrialEndsAt(), sub.getStatus() === SubscriptionStatus.TRIALING, now);
     const period = computeBillingPeriod(start, cycle);
-    const status = mapAsaasPaymentStatus(payment.status) ?? InvoiceStatus.ISSUED;
 
-    await db.transaction(async (tx) => {
-      await tx.query(
-        `UPDATE subscription_payment
-            SET status = ?, cancel_reason = ?, canceled_at = ?
-          WHERE subscriptionid = ? AND status IN (?, ?) AND (asaas_payment_id IS NULL OR asaas_payment_id <> ?)`,
-        [InvoiceStatus.CANCELED, InvoiceCancelReason.CHECKOUT_REPLACED, now, sub.getSubscriptionId(), InvoiceStatus.ISSUED, InvoiceStatus.FAILED, payment.id]
-      );
+    return db.transaction(async (tx) => {
+      const open = await this.openInvoice(tx, sub.getSubscriptionId());
+      if (
+        open &&
+        open.getOrigin() === InvoiceOrigin.CHECKOUT &&
+        open.getPlanId() === plan.getPlanId() &&
+        open.getCycle() === cycle &&
+        Number(open.getValue()) === Number(value) &&
+        open.getPeriodStart() === period.periodStart
+      ) {
+        return open.getPaymentId();
+      }
+
+      if (open) {
+        await tx.query(
+          `UPDATE subscription_payment SET status = ?, cancel_reason = ?, canceled_at = ?, next_attempt_at = NULL WHERE paymentid = ?`,
+          [InvoiceStatus.CANCELED, InvoiceCancelReason.CHECKOUT_REPLACED, now, open.getPaymentId()]
+        );
+      }
+
+      const paymentid = randomUUID().slice(0, 30);
       await tx.query(
         `INSERT INTO subscription_payment
-           (paymentid, subscriptionid, origin, planid, cycle, asaas_payment_id, value, status, asaas_status, due_date, period_start, period_end)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE value = VALUES(value), asaas_status = VALUES(asaas_status), due_date = VALUES(due_date)`,
+           (paymentid, subscriptionid, origin, planid, cycle, value, status, due_date, period_start, period_end)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          randomUUID().slice(0, 30), sub.getSubscriptionId(), InvoiceOrigin.CHECKOUT, plan.getPlanId(), cycle, payment.id,
-          payment.value, status, payment.status, payment.dueDate, period.periodStart, period.periodEnd,
+          paymentid, sub.getSubscriptionId(), InvoiceOrigin.CHECKOUT, plan.getPlanId(), cycle, value,
+          InvoiceStatus.ISSUED, billingDate(), period.periodStart, period.periodEnd,
         ]
       );
+      return paymentid;
     });
   }
-}
 
-/** Erros do Asaas viram 502/503 com mensagem amigável; erros de negócio passam como estão. */
-function toCheckoutError(err: unknown): unknown {
-  if (err instanceof CheckoutError) return err;
-  if (err instanceof AsaasError) {
-    if (err.kind === "NOT_CONFIGURED") {
-      return new CheckoutError(503, "PAYMENT_NOT_CONFIGURED", err.message);
-    }
-    // O Asaas recusou algum dado (ex.: e-mail ou telefone do dono): a descrição dele é legível para o usuário.
-    if (err.kind === "HTTP" && err.status === 400 && err.errors[0]?.description) {
-      return new CheckoutError(400, "PAYMENT_DATA_REJECTED", err.errors[0].description);
-    }
-    return new CheckoutError(502, "PAYMENT_PROVIDER_ERROR", "Não foi possível gerar o pagamento agora. Tente novamente em instantes.");
+  private async openInvoice(tx: TransactionClient, subscriptionid: string): Promise<Invoice | null> {
+    const rows: any = await tx.query(
+      `SELECT * FROM subscription_payment WHERE subscriptionid = ? AND status IN (?, ?) FOR UPDATE`,
+      [subscriptionid, InvoiceStatus.ISSUED, InvoiceStatus.FAILED]
+    );
+    return rows.length > 0 ? new Invoice(rows[0]) : null;
   }
-  return err;
 }
 
 export const checkoutService = new CheckoutService();
