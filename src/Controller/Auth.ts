@@ -4,7 +4,7 @@ import { User } from '../Model/User';
 import ApiResponse from '../Utils/apiResponse';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
-import { buildLoginSummary, createTrialSubscription, getOrCreateSubscription } from './Subscription';
+import { createTrialSubscription, getOrCreateSubscription, toLoginSummary } from '../Service/SubscriptionService';
 import { isBlank, isValidEmail, isValidPhone, normalizeEmail, onlyDigits } from '../Utils/Validators';
 import dotenv from 'dotenv';
 dotenv.config();
@@ -129,6 +129,10 @@ async function register(req: any, res: any) {
 
     return ApiResponse.error(res, "Não foi possível criar a conta", "CREATE_FAILED", 500);
   } catch (err: any) {
+    // Dois cadastros simultâneos com o mesmo e-mail passam pela checagem acima; a chave única barra o segundo.
+    if (err?.code === 'ER_DUP_ENTRY' && String(err.sqlMessage).includes('users.email')) {
+      return ApiResponse.error(res, "Este email já está cadastrado", "EMAIL_ALREADY_EXISTS", 409);
+    }
     console.error('Error registering user:', err);
     return ApiResponse.error(res, "Erro interno ao cadastrar", "REGISTER_FAILED", 500);
   }
@@ -187,7 +191,7 @@ async function login(req: any, res: any) {
         barbershopid: user.barbershopid,
         barbershopname: user.barbershopname,
         barbershopslug: user.barbershopslug,
-        subscription: buildLoginSummary(subscription)
+        subscription: toLoginSummary(subscription)
       },
       token
     });

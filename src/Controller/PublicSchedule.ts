@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import ApiResponse from "../Utils/apiResponse";
 import { isBlank, isValidCpf, isValidPhone, onlyDigits } from "../Utils/Validators";
 import { getAvailableTimes, isValidDate, isValidTime } from "../Utils/ScheduleUtils";
-import { getBarbershopAccess } from "../Middleware/subscription";
+import { getBarbershopAccess } from "../Service/SubscriptionService";
 
 
 async function getBarbershopIdBySlug(slug: string): Promise<string | null> {

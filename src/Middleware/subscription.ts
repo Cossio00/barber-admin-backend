@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { getOrCreateSubscription } from '../Controller/Subscription';
-import { AccessLevel, getAccessLevel } from '../Utils/SubscriptionStatus';
+import { getBarbershopAccess } from '../Service/SubscriptionService';
 
 /**
  * Modo somente leitura por assinatura.
@@ -8,56 +7,18 @@ import { AccessLevel, getAccessLevel } from '../Utils/SubscriptionStatus';
  * Quem não tem acesso completo (trial vencido, expired, suspended, canceled) continua
  * lendo (GET), mas não grava nada: POST/PUT/PATCH/DELETE recebem 402.
  * A assinatura é da barbearia, então a regra vale igual para dono e barbeiros.
+ * Nível de acesso, cache e invalidação ficam em Service/SubscriptionService.
  */
-
-const CACHE_TTL_MS = 60_000;
-
-type CachedSubscription = {
-  status: string;
-  trial_ends_at: string | null;
-  expiresAt: number;
-};
-
-// Guarda status e fim do trial, não o nível: o nível é recalculado a cada requisição,
-// para um trial que vence no meio do minuto valer na hora.
-const cache = new Map<string, CachedSubscription>();
-
-/** Descarta o cache da barbearia. Chamar sempre que a assinatura mudar (webhook, job, cancelamento, troca de plano). */
-export function invalidateSubscriptionCache(barbershopid: string): void {
-  cache.delete(barbershopid);
-}
-
-/** Nível de acesso da barbearia, com cache de até 60 s. Barbearia sem assinatura (legado) recebe o trial na hora. */
-export async function getBarbershopAccess(barbershopid: string): Promise<{ access: AccessLevel; status: string }> {
-  let entry = cache.get(barbershopid);
-
-  if (!entry || entry.expiresAt <= Date.now()) {
-    const sub = await getOrCreateSubscription(barbershopid);
-    entry = {
-      status: sub.getStatus(),
-      trial_ends_at: sub.getTrialEndsAt(),
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    };
-    cache.set(barbershopid, entry);
-  }
-
-  return {
-    access: getAccessLevel({ status: entry.status, trial_ends_at: entry.trial_ends_at }),
-    status: entry.status,
-  };
-}
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-function buildGuard(allowWritesInReadOnly: boolean) {
+function buildGuard(allowedInReadOnly: boolean) {
   return async (req: Request, res: Response, next: NextFunction) => {
-    const barbershopid = (req as any).barbershopid;
-
     try {
-      const { access, status } = await getBarbershopAccess(barbershopid);
+      const { access, status } = await getBarbershopAccess((req as any).barbershopid);
       (req as any).subscriptionAccess = access;
 
-      if (access === 'full' || allowWritesInReadOnly || READ_METHODS.has(req.method)) {
+      if (access === 'full' || allowedInReadOnly || READ_METHODS.has(req.method)) {
         return next();
       }
 
@@ -83,7 +44,10 @@ function buildGuard(allowWritesInReadOnly: boolean) {
 export const subscriptionGuard = buildGuard(false);
 
 /**
- * Para rotas que são leitura mas usam POST (ex.: POST /service-agenda, que lista a agenda do dia).
- * Só registra req.subscriptionAccess; nunca bloqueia.
+ * Rotas liberadas mesmo em somente leitura. Só registra req.subscriptionAccess; nunca bloqueia.
+ * Usar apenas em:
+ * - leituras feitas por POST (POST /service-agenda lista a agenda do dia);
+ * - exceções de negócio: concluir/cancelar agendamento existente (PUT /service-status/:id)
+ *   e fechar o mês (POST /closure).
  */
-export const subscriptionGuardAllowRead = buildGuard(true);
+export const subscriptionGuardAllowReadOnly = buildGuard(true);

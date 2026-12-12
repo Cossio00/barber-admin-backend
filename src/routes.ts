@@ -6,7 +6,7 @@ import { getClosures, getClosureDetails, getClosureOverview, createClosure } fro
 import { register, login } from './Controller/Auth';
 import { authenticateToken } from './Middleware/auth';
 import { tenantMiddleware } from './Middleware/tenant';
-import { subscriptionGuard, subscriptionGuardAllowRead } from './Middleware/subscription';
+import { subscriptionGuard, subscriptionGuardAllowReadOnly } from './Middleware/subscription';
 import { createBarber, deactivateBarber, listBarbers, reactivateBarber, updateBarber } from './Controller/User';
 import { createException, deleteException, getEffectiveDay, getWeeklySchedule, listExceptions, updateWeeklySchedule } from './Controller/Schedule';
 import { getPlans, getSubscription } from './Controller/Subscription';
@@ -67,16 +67,16 @@ router.put('/barbers/:id', authenticateToken, tenantMiddleware, subscriptionGuar
 // ====================== SERVICE ======================
 router.get('/service-agenda/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getService(req, res));
 router.get('/service-agenda', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getServices(req, res));
-router.post('/service-agenda', authenticateToken, tenantMiddleware, subscriptionGuardAllowRead, async (req, res) => await getServicesAgenda(req, res));
+router.post('/service-agenda', authenticateToken, tenantMiddleware, subscriptionGuardAllowReadOnly, async (req, res) => await getServicesAgenda(req, res));
 router.post('/service', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await createService(req, res));
 router.put('/service/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await updateService(req, res));
-router.put('/service-status/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await updateServiceStatus(req, res));
+router.put('/service-status/:id', authenticateToken, tenantMiddleware, subscriptionGuardAllowReadOnly, async (req, res) => await updateServiceStatus(req, res));
 router.delete('/service/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await deleteService(req, res));
 
 // ====================== CLOSURE ======================
 router.get('/closure', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getClosures(req, res));
 router.get('/closure-details/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getClosureDetails(req, res));
 router.get('/closure-overview/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getClosureOverview(req, res));
-router.post('/closure', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await createClosure(req, res));
+router.post('/closure', authenticateToken, tenantMiddleware, subscriptionGuardAllowReadOnly, async (req, res) => await createClosure(req, res));
 
 export default router;
