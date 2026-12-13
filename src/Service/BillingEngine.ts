@@ -89,6 +89,59 @@ export class BillingEngine {
     return locked.result;
   }
 
+  /**
+   * Resultado de uma remessa informado pelo meio de pagamento fora da chamada síncrona (webhook).
+   * QUEM CHAMA precisa estar com o lock `charge:<paymentid>` da fatura (como faz o WebhookService).
+   *
+   * - remessa sem resposta definitiva → fecha com o resultado e aplica o efeito (igual à cobrança síncrona);
+   * - remessa REFUSED/ERROR e o Asaas diz que foi paga → o dinheiro existe: corrige para APPROVED e aplica;
+   * - remessa já APPROVED e pagamento de novo (ex.: CONFIRMED → RECEIVED) → só atualiza o status bruto e o líquido;
+   * - qualquer outro caso (recusa chegando depois da aprovação) → nada muda.
+   * Devolve o que foi feito, para o log.
+   */
+  async settleAttempt(attemptid: string, result: "APPROVED" | "REFUSED", payment: AsaasPayment): Promise<string> {
+    const attempt = await this.loadAttempt(attemptid);
+    if (!attempt) return "UNKNOWN_ATTEMPT";
+    const ctx = await this.loadInvoice(attempt.getPaymentId());
+    const current = attempt.getResult();
+
+    if (current === AttemptResult.APPROVED) {
+      if (result !== AttemptResult.APPROVED || ctx.invoice.getStatus() !== InvoiceStatus.PAID) return "IGNORED";
+      await db.query(
+        `UPDATE subscription_payment SET asaas_status = ?, net_value = COALESCE(?, net_value) WHERE paymentid = ?`,
+        [String(payment.status), payment.netValue ?? null, ctx.invoice.getPaymentId()]
+      );
+      return "STATUS_UPDATED";
+    }
+
+    const unresolved = attempt.isUnresolved();
+    const lateApproval = !unresolved && result === AttemptResult.APPROVED; // REFUSED/ERROR, mas o Asaas cobrou
+    if (!unresolved && !lateApproval) return "IGNORED";
+
+    await db.transaction(async (tx) => {
+      const fields: Record<string, unknown> = {
+        result,
+        asaas_payment_id: payment.id ?? attempt.getAsaasPaymentId(),
+        error_code: result === AttemptResult.REFUSED ? "RISK_ANALYSIS_REPROVED" : null,
+        error_message: result === AttemptResult.REFUSED ? DEFAULT_REFUSAL_MESSAGE : null,
+        resolved_by: "WEBHOOK",
+        response_payload: sanitize(payment),
+        responded_at: nowWithMs(),
+      };
+      fields.response_payload = JSON.stringify(fields.response_payload);
+      const cols = Object.keys(fields);
+      const guard = unresolved ? `result IN ('PROCESSING', 'PENDING_ANALYSIS', 'TIMEOUT')` : `result IN ('REFUSED', 'ERROR')`;
+      const updated: any = await tx.query(
+        `UPDATE billing_attempt SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE attemptid = ? AND ${guard}`,
+        [...Object.values(fields), attemptid]
+      );
+      if (updated.affectedRows !== 1) throw new Error(`Remessa ${attemptid} mudou durante o processamento`);
+      await this.applyResult(tx, ctx, result, payment);
+    });
+    invalidateSubscriptionCache(ctx.barbershopid);
+    return lateApproval ? "LATE_APPROVAL" : result;
+  }
+
   /* ----------------------------------------------------------------------- */
 
   private async chargeLocked(paymentid: string, origin: AttemptOriginType, options: ChargeOptions): Promise<ChargeOutcome> {

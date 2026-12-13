@@ -237,11 +237,24 @@ async function markPastDue(q: Queryable, subscriptionid: string, now: string = n
   );
 }
 
-/** Somente leitura: tentativas esgotadas, estorno integral ou chargeback. */
-async function suspend(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<void> {
-  await q.query(
+/** Somente leitura: tentativas esgotadas, estorno integral ou chargeback. Devolve true se suspendeu. */
+async function suspend(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<boolean> {
+  const result: any = await q.query(
     `UPDATE subscription SET status = 'suspended', suspended_at = ? WHERE subscriptionid = ? AND status IN ('active', 'past_due')`,
     [now, subscriptionid]
+  );
+  return Number(result?.affectedRows ?? 0) === 1;
+}
+
+/**
+ * Volta de um chargeback ganho: a fatura voltou a paga. Reativa só a assinatura que foi suspensa por ela
+ * (o período pago termina com essa fatura) e só se o período ainda não acabou. Não mexe em `sale_date`.
+ */
+async function reinstate(q: Queryable, subscriptionid: string, invoice: Invoice, now: string = nowBillingDateTime()): Promise<void> {
+  await q.query(
+    `UPDATE subscription SET status = 'active', suspended_at = NULL, past_due_since = NULL
+      WHERE subscriptionid = ? AND status = 'suspended' AND current_period_end = ? AND current_period_end >= ?`,
+    [subscriptionid, invoice.getPeriodEnd(), now]
   );
 }
 
@@ -268,6 +281,7 @@ export {
   activate,
   markPastDue,
   suspend,
+  reinstate,
   markCanceled,
   listActivePlans,
   findSubscription,
