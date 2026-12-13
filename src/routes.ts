@@ -79,8 +79,9 @@ router.put('/barbers/:id', authenticateToken, tenantMiddleware, subscriptionGuar
 
 // ====================== SERVICE ======================
 router.get('/service-agenda/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getService(req, res));
-router.get('/service-agenda', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getServices(req, res));
-router.post('/service-agenda', authenticateToken, tenantMiddleware, subscriptionGuardAllowReadOnly, async (req, res) => await getServicesAgenda(req, res));
+// ?date=AAAA-MM-DD: agenda do dia do usuário logado; sem data, todos os serviços da barbearia (card 14: leitura por GET).
+router.get('/service-agenda', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) =>
+  req.query.date !== undefined ? await getServicesAgenda(req, res) : await getServices(req, res));
 router.post('/service', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await createService(req, res));
 router.put('/service/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await updateService(req, res));
 router.put('/service-status/:id', authenticateToken, tenantMiddleware, subscriptionGuardAllowReadOnly, async (req, res) => await updateServiceStatus(req, res));

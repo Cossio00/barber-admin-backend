@@ -75,6 +75,13 @@ async function getServices(req: any, res: any) {
   }
 }
 
+/** "AAAA-MM-DD" de uma data que existe (rejeita 2026-02-30). */
+function isValidYmd(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 async function getServicesAgenda(req: any, res: any) {
   const barbershopid = req.user?.barbershopid;
   const barberid = req.user?.userId;
@@ -82,8 +89,13 @@ async function getServicesAgenda(req: any, res: any) {
     return ApiResponse.error(res, "Barbearia não identificada", "MISSING_BARBERSHOP_ID", 401);
   }
 
+  // GET /service-agenda?date=AAAA-MM-DD (era POST com a data no corpo até o card 14).
+  const date = req.query.date;
+  if (!isValidYmd(date)) {
+    return ApiResponse.error(res, "Data inválida. Use AAAA-MM-DD.", "INVALID_DATE", 400);
+  }
+
   try {
-    const date = req.body.date;
     const sql = `
       SELECT s.serviceid, c.clientid, c.clientname, s.servicedate,
              cat.categorydescription as servicecategory,

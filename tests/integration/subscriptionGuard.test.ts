@@ -59,8 +59,8 @@ describe('subscriptionGuard e página pública', () => {
       expect(res.body.message).not.toMatch(/token/i);
     });
 
-    it('agenda do dia (POST /service-agenda) continua visível', async () => {
-      const res = await api().post('/service-agenda').set(auth(owner.token)).send({ date: tomorrow });
+    it('agenda do dia (GET /service-agenda?date=) continua visível', async () => {
+      const res = await api().get('/service-agenda').query({ date: tomorrow }).set(auth(owner.token));
       expect(res.status).toBe(200);
       expect(res.body.services).toHaveLength(1);
     });
