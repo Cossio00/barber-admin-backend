@@ -102,7 +102,11 @@ describe('regressão completa (acesso full)', () => {
 
       expect((await api().get('/service-agenda').set(auth(owner.token))).status).toBe(200);
       expect((await api().get(`/service-agenda/${serviceId}`).set(auth(owner.token))).status).toBe(200);
-      const day = await api().post('/service-agenda').set(auth(owner.token)).send({ date: tomorrow });
+      const day = await api().get('/service-agenda').query({ date: tomorrow }).set(auth(owner.token));
+      expect((await api().get('/service-agenda').query({ date: '2026-13-45' }).set(auth(owner.token))).body.error).toBe('INVALID_DATE');
+      expect((await api().get('/service-agenda').query({ date: '2026-1-5' }).set(auth(owner.token))).status).toBe(400);
+      expect((await api().get('/service-agenda').query({ date: '2026-02-30' }).set(auth(owner.token))).status).toBe(400);
+      expect((await api().post('/service-agenda').set(auth(owner.token)).send({ date: tomorrow })).status).toBe(404);
       expect(day.status).toBe(200);
       expect(day.body.services).toHaveLength(1);
 
