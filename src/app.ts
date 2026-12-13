@@ -5,6 +5,7 @@ dotenv.config();
 import express, { json } from 'express';
 import cors from 'cors';
 import routes from './routes';
+import { startBillingScheduler } from './Jobs/scheduler';
 
 const app = express();
 
@@ -30,6 +31,7 @@ if (require.main === module) {
     app.listen(port, () => {
         console.log(`API running on port: ${port}`)
     })
+    startBillingScheduler();
 }
 
 export default app;

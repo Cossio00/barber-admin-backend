@@ -8,7 +8,8 @@
     "build": "tsc",
     "start": "node dist/app.js",
     "test": "jest --runInBand",
-    "asaas:smoke": "ts-node --project tests/tsconfig.json scripts/asaasSmoke.ts"
+    "asaas:smoke": "ts-node --project tests/tsconfig.json scripts/asaasSmoke.ts",
+    "billing:job": "ts-node src/Jobs/runBillingJob.ts"
   },
   "repository": {
     "type": "git",
@@ -23,7 +24,8 @@
     "dotenv": "^17.4.2",
     "express": "^4.19.2",
     "jsonwebtoken": "^9.0.3",
-    "mysql2": "^3.10.1"
+    "mysql2": "^3.10.1",
+    "node-cron": "^4.6.0"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
