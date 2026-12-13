@@ -2,6 +2,8 @@ import ApiResponse from "../Utils/apiResponse";
 import { getSubscriptionDetails, listActivePlans } from "../Service/SubscriptionService";
 import { BillingError } from "../Service/BillingError";
 import { checkoutService, PaymentRefusedError } from "../Service/CheckoutService";
+import { cancellationService, CancelResult } from "../Service/CancellationService";
+import { formatBillingDate } from "../Utils/BillingDates";
 
 async function getPlans(req: any, res: any) {
   try {
@@ -65,4 +67,50 @@ async function checkout(req: any, res: any) {
   }
 }
 
-export { getPlans, getSubscription, checkout };
+function handleBillingError(res: any, err: any, label: string, fallback: string, code: string) {
+  if (err instanceof BillingError) return ApiResponse.error(res, err.message, err.code, err.httpStatus);
+  console.error(label, err?.message ?? "erro desconhecido");
+  return ApiResponse.error(res, fallback, code, 500);
+}
+
+/** GET /subscription/cancel-preview (card 12): o que acontece se cancelar agora. */
+async function cancelPreview(req: any, res: any) {
+  try {
+    return ApiResponse.success(res, "Prévia do cancelamento", await cancellationService.preview(req.barbershopid));
+  } catch (err: any) {
+    return handleBillingError(res, err, "Error on cancel preview:", "Erro ao consultar o cancelamento", "CANCEL_PREVIEW_FAILED");
+  }
+}
+
+function cancelMessage(result: CancelResult): string {
+  if (result.type === "REFUND") {
+    return result.status === "trialing"
+      ? `Assinatura cancelada e pagamento estornado. Seu período de teste continua até ${formatBillingDate(result.trial_ends_at)}.`
+      : "Assinatura cancelada e pagamento estornado.";
+  }
+  if (result.type === "IMMEDIATE") return "Assinatura cancelada.";
+  return `Assinatura cancelada. Acesso mantido até ${formatBillingDate(result.current_period_end)}.`;
+}
+
+/** POST /subscription/cancel (card 12): `{ reason, reason_detail? }`. */
+async function cancel(req: any, res: any) {
+  try {
+    const body = req.body ?? {};
+    const result = await cancellationService.cancel(req.barbershopid, body.reason, body.reason_detail);
+    return ApiResponse.success(res, cancelMessage(result), result);
+  } catch (err: any) {
+    return handleBillingError(res, err, "Error on subscription cancel:", "Erro interno ao cancelar a assinatura", "CANCEL_FAILED");
+  }
+}
+
+/** POST /subscription/reactivate (card 12): desfaz o cancelamento agendado. */
+async function reactivate(req: any, res: any) {
+  try {
+    const result = await cancellationService.reactivate(req.barbershopid);
+    return ApiResponse.success(res, "Assinatura reativada. A renovação automática voltou a valer.", result);
+  } catch (err: any) {
+    return handleBillingError(res, err, "Error on subscription reactivate:", "Erro interno ao reativar a assinatura", "REACTIVATE_FAILED");
+  }
+}
+
+export { getPlans, getSubscription, checkout, cancelPreview, cancel, reactivate };

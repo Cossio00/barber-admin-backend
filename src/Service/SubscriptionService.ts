@@ -63,17 +63,18 @@ async function getOrCreateSubscription(barbershopid: string): Promise<Subscripti
   const existing = await findSubscription(barbershopid);
   if (existing) return existing;
 
-  try {
-    await createTrialSubscription(db, barbershopid);
-  } catch (err: any) {
-    if (err?.code !== "ER_DUP_ENTRY") throw err;
+  // Requisições concorrentes: a perdedora recebe ER_DUP_ENTRY ou, no InnoDB, ER_LOCK_DEADLOCK (lock da chave
+  // única). Nos dois casos relê; se o deadlock derrubou todas, tenta mais uma vez.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await createTrialSubscription(db, barbershopid);
+    } catch (err: any) {
+      if (err?.code !== "ER_DUP_ENTRY" && err?.code !== "ER_LOCK_DEADLOCK") throw err;
+    }
+    const created = await findSubscription(barbershopid);
+    if (created) return created;
   }
-
-  const created = await findSubscription(barbershopid);
-  if (!created) {
-    throw new Error(`Assinatura não encontrada após criar o trial (barbearia ${barbershopid})`);
-  }
-  return created;
+  throw new Error(`Assinatura não encontrada após criar o trial (barbearia ${barbershopid})`);
 }
 
 /** Profissionais ativos da barbearia, dono incluso (base do limite de cada plano). */
@@ -267,6 +268,47 @@ async function reinstate(q: Queryable, subscriptionid: string, invoice: Invoice,
   );
 }
 
+/** Motivo do cancelamento (card 12), gravado em todo cancelamento. */
+async function recordCancelReason(q: Queryable, subscriptionid: string, reason: string, detail: string | null): Promise<void> {
+  await q.query(`UPDATE subscription SET cancel_reason = ?, cancel_reason_detail = ? WHERE subscriptionid = ?`, [reason, detail, subscriptionid]);
+}
+
+/** Cancelamento no fim do período: o acesso continua até current_period_end e o job não renova. */
+async function scheduleCancel(q: Queryable, subscriptionid: string, reason: string, detail: string | null): Promise<boolean> {
+  const result: any = await q.query(
+    `UPDATE subscription SET cancel_at_period_end = 1, cancel_reason = ?, cancel_reason_detail = ?
+      WHERE subscriptionid = ? AND status IN ('active', 'past_due') AND cancel_at_period_end = 0`,
+    [reason, detail, subscriptionid]
+  );
+  return Number(result?.affectedRows ?? 0) === 1;
+}
+
+/** Desfaz o cancelamento agendado enquanto o período pago não acabou. */
+async function undoScheduledCancel(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<boolean> {
+  const result: any = await q.query(
+    `UPDATE subscription SET cancel_at_period_end = 0, cancel_reason = NULL, cancel_reason_detail = NULL
+      WHERE subscriptionid = ? AND status = 'active' AND cancel_at_period_end = 1 AND current_period_end > ?`,
+    [subscriptionid, now]
+  );
+  return Number(result?.affectedRows ?? 0) === 1;
+}
+
+/**
+ * Arrependimento de quem assinou durante o trial (decisão do usuário, 13/12/2026): volta para o trial até a
+ * data original, como se não tivesse assinado. `first_paid_at` fica (o arrependimento vale uma vez).
+ */
+async function returnToTrial(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<void> {
+  const planid = await getTrialPlanId(q);
+  await q.query(
+    `UPDATE subscription
+        SET status = 'trialing', planid = ?, cycle = 'MONTHLY', price = NULL, current_period_end = NULL,
+            sale_date = NULL, billing_anchor_day = NULL, pending_planid = NULL, pending_cycle = NULL,
+            cancel_at_period_end = 0, canceled_at = ?, past_due_since = NULL, suspended_at = NULL
+      WHERE subscriptionid = ? AND status <> 'comped'`,
+    [planid, now, subscriptionid]
+  );
+}
+
 /** Encerra a assinatura e cancela a fatura em aberto (se houver) com o motivo informado. */
 async function markCanceled(
   q: Queryable,
@@ -292,6 +334,10 @@ export {
   suspend,
   reinstate,
   markExpired,
+  recordCancelReason,
+  scheduleCancel,
+  undoScheduledCancel,
+  returnToTrial,
   markCanceled,
   listActivePlans,
   findSubscription,

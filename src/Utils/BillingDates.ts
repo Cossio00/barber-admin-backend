@@ -153,3 +153,10 @@ export function firstPaidPeriodStart(
   }
   return now.slice(0, 10);
 }
+
+/** "YYYY-MM-DD[ HH:mm:ss]" → "dd/mm/yyyy" para mensagens. Vazio para null. */
+export function formatBillingDate(value: string | null | undefined): string {
+  if (!value) return "";
+  const [y, m, d] = value.slice(0, 10).split("-");
+  return `${d}/${m}/${y}`;
+}
