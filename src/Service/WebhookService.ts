@@ -3,7 +3,7 @@ import db from "../dbConfig/db";
 import { AsaasPayment, paymentGateway, PaymentGateway } from "../Integration/Asaas";
 import { Invoice } from "../Model/Invoice";
 import { nowBillingDateTime } from "../Utils/BillingDates";
-import { AttemptResult, InvoiceCancelReason, InvoiceStatus } from "../Utils/InvoiceStatus";
+import { AttemptResult, InvoiceCancelReason, InvoiceOrigin, InvoiceStatus } from "../Utils/InvoiceStatus";
 import { BillingEngine, billingEngine } from "./BillingEngine";
 import { invalidateSubscriptionCache, reinstate, suspend } from "./SubscriptionService";
 
@@ -191,6 +191,8 @@ export class WebhookService {
 
   /** Suspende só quando a fatura é a que cobre o período vigente (decisão do usuário, 13/12/2026). true se suspendeu. */
   private async suspendIfCurrent(tx: { query: (sql: string, params?: any[]) => Promise<any> }, invoice: Invoice, now: string): Promise<boolean> {
+    // A fatura de upgrade (card 13) não cobre o período: estorno ou chargeback dela não suspende (o período foi pago).
+    if (invoice.getOrigin() === InvoiceOrigin.UPGRADE) return false;
     const rows: any = await tx.query(`SELECT current_period_end FROM subscription WHERE subscriptionid = ?`, [invoice.getSubscriptionId()]);
     if (rows[0]?.current_period_end !== invoice.getPeriodEnd()) return false;
     return suspend(tx, invoice.getSubscriptionId(), now);

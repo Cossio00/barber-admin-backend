@@ -6,7 +6,7 @@ import { Invoice } from "../Model/Invoice";
 import { PaymentCard } from "../Model/PaymentCard";
 import { billingDate, nowBillingDateTime } from "../Utils/BillingDates";
 import {
-  AttemptOriginType, AttemptResult, AttemptResultType, canTransition, InvoiceOrigin, InvoiceStatus,
+  AttemptOriginType, AttemptResult, AttemptResultType, canTransition, InvoiceCancelReason, InvoiceOrigin, InvoiceStatus,
   mapAsaasPaymentStatus,
 } from "../Utils/InvoiceStatus";
 import { BillingError } from "./BillingError";
@@ -348,7 +348,7 @@ export class BillingEngine {
   /**
    * Efeito do resultado na fatura e na assinatura:
    * - APPROVED: fatura PAID com os valores e `activate`;
-   * - REFUSED: fatura FAILED e, se for renovação, `markPastDue`;
+   * - REFUSED: fatura FAILED e, se for renovação, `markPastDue`; upgrade recusado → fatura CANCELED (`UPGRADE_FAILED`);
    * - ERROR / TIMEOUT / PENDING_ANALYSIS: nada muda (falha do meio de pagamento não é erro de cobrança do cliente).
    */
   private async applyResult(tx: TransactionClient, ctx: InvoiceContext, result: AttemptResultType, payment: AsaasPayment | null): Promise<void> {
@@ -377,6 +377,15 @@ export class BillingEngine {
     }
 
     if (result === AttemptResult.REFUSED) {
+      if (invoice.getOrigin() === InvoiceOrigin.UPGRADE) {
+        // Upgrade recusado não fica em aberto nem tem retentativa: o upgrade simplesmente não acontece (card 13).
+        if (!canTransition(invoice.getStatus(), InvoiceStatus.CANCELED)) return;
+        await tx.query(
+          `UPDATE subscription_payment SET status = 'CANCELED', cancel_reason = ?, canceled_at = ?, next_attempt_at = NULL WHERE paymentid = ?`,
+          [InvoiceCancelReason.UPGRADE_FAILED, now, invoice.getPaymentId()]
+        );
+        return;
+      }
       if (!canTransition(invoice.getStatus(), InvoiceStatus.FAILED)) return;
       await tx.query(`UPDATE subscription_payment SET status = 'FAILED' WHERE paymentid = ?`, [invoice.getPaymentId()]);
       if (invoice.getOrigin() === InvoiceOrigin.RENEWAL) await markPastDue(tx, ctx.subscriptionid, now);

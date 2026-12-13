@@ -4,6 +4,8 @@ import { BillingError } from "../Service/BillingError";
 import { checkoutService, PaymentRefusedError } from "../Service/CheckoutService";
 import { cancellationService, CancelResult } from "../Service/CancellationService";
 import { formatBillingDate } from "../Utils/BillingDates";
+import { planChangeService } from "../Service/PlanChangeService";
+import { listInvoices } from "../Service/InvoiceHistoryService";
 
 async function getPlans(req: any, res: any) {
   try {
@@ -113,4 +115,31 @@ async function reactivate(req: any, res: any) {
   }
 }
 
-export { getPlans, getSubscription, checkout, cancelPreview, cancel, reactivate };
+/**
+ * POST /subscription/change-plan (card 13): `{ planid, cycle }`.
+ * 200 aplicado/agendado · 202 upgrade com pagamento em confirmação · 402 upgrade recusado.
+ */
+async function changePlan(req: any, res: any) {
+  try {
+    const body = req.body ?? {};
+    const result = await planChangeService.changePlan({ barbershopid: req.barbershopid, planid: body.planid, cycle: body.cycle, remoteIp: clientIp(req) });
+    const { message, ...data } = result;
+    const pending = result.result === "PENDING_ANALYSIS" || result.result === "PROCESSING";
+    return ApiResponse.success(res, message, data, pending ? 202 : 200);
+  } catch (err: any) {
+    if (err instanceof PaymentRefusedError) return ApiResponse.error(res, err.message, err.code, err.httpStatus, err.data);
+    return handleBillingError(res, err, "Error on plan change:", "Erro interno ao trocar de plano", "CHANGE_PLAN_FAILED");
+  }
+}
+
+/** GET /subscription/invoices (card 13): faturas com as remessas. */
+async function getInvoices(req: any, res: any) {
+  try {
+    return ApiResponse.success(res, "Faturas", await listInvoices(req.barbershopid));
+  } catch (err: any) {
+    console.error("Error listing invoices:", err?.message ?? "erro desconhecido");
+    return ApiResponse.error(res, "Erro ao buscar as faturas", "DB_SELECT_FAILED", 500);
+  }
+}
+
+export { getPlans, getSubscription, checkout, cancelPreview, cancel, reactivate, changePlan, getInvoices };

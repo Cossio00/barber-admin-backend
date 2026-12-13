@@ -16,7 +16,7 @@ import { firstAttemptAt, nextAttemptAfterRefusal, retryScheduleFromEnv } from ".
  *  1. reprocessar webhooks que falharam;
  *  2. reconciliar remessas sem resposta;
  *  3. expirar trials;
- *  4. cancelar faturas de checkout abandonadas;
+ *  4. cancelar faturas de checkout abandonadas (e de upgrade que ficaram sem cobrança);
  *  5. efetivar cancelamentos agendados;
  *  6. gerar as faturas de renovação;
  *  7. cobrar as renovações (vencimento e retentativas do calendário);
@@ -199,6 +199,18 @@ class BillingJob {
       [InvoiceCancelReason.ABANDONED, this.nowStr, addDaysToDate(this.today, -7)]
     );
     this.summary.abandonadas += Number(result.affectedRows ?? 0);
+
+    // Upgrade (card 13) cuja cobrança não foi processada (erro do Asaas resolvido na reconciliação): não fica
+    // aberto bloqueando a renovação. 1 hora de folga para não pegar um upgrade sendo cobrado agora
+    // (created_at segue o relógio do MySQL).
+    const upgrades: any = await db.query(
+      `UPDATE subscription_payment p
+          SET p.status = 'CANCELED', p.cancel_reason = ?, p.canceled_at = ?, p.next_attempt_at = NULL
+        WHERE p.origin = 'UPGRADE' AND p.status IN ('ISSUED', 'FAILED') AND p.created_at < NOW() - INTERVAL 1 HOUR
+          AND ${NO_UNRESOLVED_ATTEMPT}`,
+      [InvoiceCancelReason.UPGRADE_FAILED, this.nowStr]
+    );
+    this.summary.abandonadas += Number(upgrades.affectedRows ?? 0);
   }
 
   /* 5 ---------------------------------------------------------------------- */
@@ -233,7 +245,7 @@ class BillingJob {
       const period = computeBillingPeriod(start, cycle, s.billing_anchor_day ?? anchorDayOf(start));
 
       const existing: any = await db.query(
-        `SELECT 1 FROM subscription_payment WHERE subscriptionid = ? AND period_start = ? AND status <> 'CANCELED'`,
+        `SELECT 1 FROM subscription_payment WHERE subscriptionid = ? AND period_start = ? AND status <> 'CANCELED' AND origin <> 'UPGRADE'`,
         [s.subscriptionid, period.periodStart]
       );
       if (existing.length > 0) continue;
@@ -244,7 +256,7 @@ class BillingJob {
              (paymentid, subscriptionid, origin, planid, cycle, value, status, due_date, period_start, period_end, next_attempt_at)
            VALUES (?, ?, 'RENEWAL', ?, ?, ?, 'ISSUED', ?, ?, ?, ?)`,
           [
-            randomUUID().slice(0, 30), s.subscriptionid, s.pending_planid ?? s.planid, cycle, s.price,
+            randomUUID().slice(0, 30), s.subscriptionid, s.pending_planid ?? s.planid, cycle, s.pending_price ?? s.price,
             start, period.periodStart, period.periodEnd, firstAttemptAt(start, this.schedule),
           ]
         );

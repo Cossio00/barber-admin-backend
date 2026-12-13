@@ -38,6 +38,8 @@ class Subscription {
     private suspended_at: string | null;
     private pending_planid: string | null;
     private pending_cycle: BillingCycle | null;
+    /** Preço da próxima fatura quando há troca agendada (card 13); `price` segue com o preço congelado atual. */
+    private pending_price: number | null;
     private asaas_customer_id: string | null;
 
     constructor(body: any) {
@@ -62,6 +64,7 @@ class Subscription {
         this.suspended_at = body.suspended_at ?? null;
         this.pending_planid = body.pending_planid ?? null;
         this.pending_cycle = body.pending_cycle ?? null;
+        this.pending_price = body.pending_price === null || body.pending_price === undefined ? null : Number(body.pending_price);
         this.asaas_customer_id = body.asaas_customer_id ?? null;
     }
 
@@ -84,6 +87,8 @@ class Subscription {
     getSuspendedAt() { return this.suspended_at; }
     getPendingPlanId() { return this.pending_planid; }
     getPendingCycle() { return this.pending_cycle; }
+    getPendingPrice() { return this.pending_price; }
+    hasPendingChange() { return this.pending_planid !== null || this.pending_cycle !== null; }
     getAsaasCustomerId() { return this.asaas_customer_id; }
 
     /** Nível de acesso da barbearia (full / read_only). */
