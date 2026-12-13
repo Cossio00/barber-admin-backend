@@ -11,6 +11,7 @@ import { createBarber, deactivateBarber, listBarbers, reactivateBarber, updateBa
 import { createException, deleteException, getEffectiveDay, getWeeklySchedule, listExceptions, updateWeeklySchedule } from './Controller/Schedule';
 import { checkout, getPlans, getSubscription } from './Controller/Subscription';
 import { asaasWebhook } from './Controller/AsaasWebhook';
+import { getPaymentMethod, updatePaymentMethod } from './Controller/PaymentMethod';
 import { createPublicAppointment, getPublicAvailability, getPublicBarber, getPublicBarbershop } from './Controller/PublicSchedule';
 
 const router = Router();
@@ -34,6 +35,8 @@ router.post('/webhooks/asaas', async (req, res) => await asaasWebhook(req, res))
 router.get('/plans',        authenticateToken, tenantMiddleware, async (req, res) => await getPlans(req, res));
 router.get('/subscription', authenticateToken, tenantMiddleware, async (req, res) => await getSubscription(req, res));
 router.post('/subscription/checkout', authenticateToken, tenantMiddleware, isOwner, async (req, res) => await checkout(req, res));
+router.get('/billing/payment-method', authenticateToken, tenantMiddleware, isOwner, async (req, res) => await getPaymentMethod(req, res));
+router.put('/billing/payment-method', authenticateToken, tenantMiddleware, isOwner, async (req, res) => await updatePaymentMethod(req, res));
 
 // SCHEDULING
 router.get   ('/schedule/weekly',         authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getWeeklySchedule(req, res));
