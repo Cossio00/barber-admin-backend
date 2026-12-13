@@ -237,6 +237,15 @@ async function markPastDue(q: Queryable, subscriptionid: string, now: string = n
   );
 }
 
+/** Trial vencido sem assinatura paga. Devolve true se mudou. */
+async function markExpired(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<boolean> {
+  const result: any = await q.query(
+    `UPDATE subscription SET status = 'expired' WHERE subscriptionid = ? AND status = 'trialing' AND trial_ends_at < ?`,
+    [subscriptionid, now]
+  );
+  return Number(result?.affectedRows ?? 0) === 1;
+}
+
 /** Somente leitura: tentativas esgotadas, estorno integral ou chargeback. Devolve true se suspendeu. */
 async function suspend(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<boolean> {
   const result: any = await q.query(
@@ -282,6 +291,7 @@ export {
   markPastDue,
   suspend,
   reinstate,
+  markExpired,
   markCanceled,
   listActivePlans,
   findSubscription,

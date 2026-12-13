@@ -71,6 +71,7 @@ export class WebhookService {
     const rows: any = await db.query(`SELECT event, payload, processed_at FROM billing_event WHERE eventid = ?`, [eventid]);
     if (rows.length === 0) throw new Error(`Evento ${eventid} não encontrado`);
     if (rows[0].processed_at) return { status: "DUPLICATE", eventid };
+    await db.query(`UPDATE billing_event SET process_attempts = process_attempts + 1 WHERE eventid = ?`, [eventid]);
 
     try {
       const outcome = await this.apply(rows[0].event, rows[0].payload?.payment ?? null);
