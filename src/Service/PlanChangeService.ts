@@ -11,7 +11,7 @@ import { BillingEngine, billingEngine } from "./BillingEngine";
 import { BillingError } from "./BillingError";
 import { CardService } from "./CardService";
 import { PaymentRefusedError } from "./CheckoutService";
-import { getOrCreateSubscription, getPlanLimits, invalidateSubscriptionCache } from "./SubscriptionService";
+import { countActiveProfessionals, getOrCreateSubscription, getPlanLimits, invalidateSubscriptionCache } from "./SubscriptionService";
 
 /**
  * Troca de plano e de ciclo (card 13). Sem nada a atualizar no Asaas: a próxima fatura é gerada pelo agendador.
@@ -44,6 +44,26 @@ export type ChangePlanResult = {
   charged_value: number | null;
   message: string;
 };
+
+/** Prévia da troca: o que vai acontecer se o dono confirmar. `price` é o preço de lista do plano no ciclo. */
+export type ChangePreview = {
+  type: ChangeType;
+  planid: string;
+  plan_name: string;
+  cycle: BillingCycleType;
+  price: number;
+  /** Upgrade: valor cobrado agora (0 abaixo do mínimo do Asaas). Agendada/desfazer: 0. */
+  charge_value: number;
+  effective_at: string | null;
+  /** Upgrade com cobrança: cartão que será cobrado. */
+  card: { brand: string | null; last4: string | null } | null;
+  message: string;
+};
+
+type Decision =
+  | { type: "REVERTED"; current: Plan }
+  | { type: "UPGRADE"; targetPrice: number; diff: number }
+  | { type: "SCHEDULED"; targetPrice: number; pendingPlanid: string | null; pendingCycle: BillingCycleType | null; effective: string; label: string };
 
 const CYCLES: BillingCycleType[] = ["MONTHLY", "YEARLY"];
 /** Valor mínimo de uma cobrança no Asaas (R$ 5,00). Diferença menor: upgrade sem cobrança. */
@@ -94,35 +114,86 @@ export class PlanChangeService {
     return { plan: new Plan(rows[0]), cycle: input.cycle as BillingCycleType };
   }
 
+  /**
+   * Prévia da troca (card 15), sem lock e sem gravar nada: mesma decisão e mesmas recusas do `changePlan`,
+   * para a tela mostrar o valor do upgrade ou a data em que a troca agendada vale antes de confirmar.
+   */
+  async previewChange(input: Omit<ChangePlanInput, "remoteIp">): Promise<ChangePreview> {
+    const { plan, cycle } = await this.validate(input);
+    const sub = await getOrCreateSubscription(input.barbershopid);
+    const now = nowBillingDateTime();
+    await this.assertCanChange(sub, now);
+    const decision = await this.decide(sub, plan, cycle, now);
+
+    const base = { planid: plan.getPlanId(), plan_name: plan.getName(), cycle, price: priceOf(plan, cycle), card: null };
+    switch (decision.type) {
+      case "REVERTED":
+        return { ...base, type: "REVERTED", charge_value: 0, effective_at: null, message: `A troca agendada será cancelada e você continua no plano ${decision.current.getName()}.` };
+      case "SCHEDULED": {
+        assertFits(plan, await countActiveProfessionals(input.barbershopid));
+        return { ...base, type: "SCHEDULED", charge_value: 0, effective_at: decision.effective, message: `Plano alterado para ${decision.label} a partir de ${br(decision.effective)}.` };
+      }
+      case "UPGRADE": {
+        assertFits(plan, await countActiveProfessionals(input.barbershopid));
+        if (decision.diff < MIN_CHARGE_VALUE) {
+          return { ...base, type: "UPGRADE", charge_value: 0, effective_at: billingDate(), message: `O plano muda para ${plan.getName()} na hora, sem cobrança adicional.` };
+        }
+        this.assertCanChargeUpgrade();
+        const card = await this.cards.getActiveCard(input.barbershopid);
+        if (!card) throw noCardForUpgrade();
+        return {
+          ...base,
+          type: "UPGRADE",
+          charge_value: decision.diff,
+          effective_at: billingDate(),
+          card: { brand: card.getBrand(), last4: card.getLast4() },
+          message: `Cobraremos ${brl(decision.diff)} agora, proporcional aos dias que faltam no período. O plano muda para ${plan.getName()} assim que o pagamento for aprovado.`,
+        };
+      }
+    }
+  }
+
   private async run(input: ChangePlanInput, target: Plan, cycle: BillingCycleType): Promise<ChangePlanResult> {
     const sub = await getOrCreateSubscription(input.barbershopid);
     const now = nowBillingDateTime();
     await this.assertCanChange(sub, now);
+    const decision = await this.decide(sub, target, cycle, now);
 
+    switch (decision.type) {
+      case "REVERTED":
+        await this.writePending(sub, null, null, null);
+        return this.result(input.barbershopid, "REVERTED", null, null, `Troca cancelada. Você continua no plano ${decision.current.getName()}.`);
+      case "UPGRADE":
+        return this.upgrade(input, sub, target, decision.targetPrice, decision.diff);
+      case "SCHEDULED":
+        // Agendada: downgrade e/ou troca de ciclo. O limite vale já (decisão de 13/12/2026), então checa agora.
+        await this.writePending(sub, decision.pendingPlanid, decision.pendingCycle, decision.targetPrice, target);
+        return this.result(input.barbershopid, "SCHEDULED", null, null, `Plano alterado para ${decision.label} a partir de ${br(decision.effective)}.`);
+    }
+  }
+
+  /** Que tipo de troca é: desfazer a agendada, upgrade (com a diferença proporcional) ou agendada. Não grava nada. */
+  private async decide(sub: Subscription, target: Plan, cycle: BillingCycleType, now: string): Promise<Decision> {
     const current = await this.loadPlan(sub.getPlanId());
-    const sameTarget = target.getPlanId() === sub.getPlanId() && cycle === sub.getCycle();
-
-    if (sameTarget) {
+    if (target.getPlanId() === sub.getPlanId() && cycle === sub.getCycle()) {
       if (!sub.hasPendingChange()) throw new BillingError(409, "SAME_PLAN", "Este já é o seu plano atual.");
-      await this.writePending(sub, null, null, null);
-      return this.result(input.barbershopid, "REVERTED", null, null, `Troca cancelada. Você continua no plano ${current.getName()}.`);
+      return { type: "REVERTED", current };
     }
 
     const targetPrice = priceOf(target, cycle);
-    const isUpgrade = cycle === sub.getCycle() && Number(target.getSortOrder()) > Number(current.getSortOrder());
-    if (isUpgrade) return this.upgrade(input, sub, target, targetPrice, now);
+    if (cycle === sub.getCycle() && Number(target.getSortOrder()) > Number(current.getSortOrder())) {
+      return { type: "UPGRADE", targetPrice, diff: await this.proratedDifference(sub, targetPrice, now) };
+    }
 
-    // Agendada: downgrade e/ou troca de ciclo. O limite vale já (decisão de 13/12/2026), então checa agora.
-    await this.writePending(
-      sub,
-      target.getPlanId() !== sub.getPlanId() ? target.getPlanId() : null,
-      cycle !== sub.getCycle() ? cycle : null,
+    const cycleChanged = cycle !== sub.getCycle();
+    return {
+      type: "SCHEDULED",
       targetPrice,
-      target
-    );
-    const effective = addDaysToDate(sub.getCurrentPeriodEnd()!.slice(0, 10), 1);
-    const what = cycle !== sub.getCycle() ? `${target.getName()} ${cycle === "YEARLY" ? "anual" : "mensal"}` : target.getName();
-    return this.result(input.barbershopid, "SCHEDULED", null, null, `Plano alterado para ${what} a partir de ${br(effective)}.`);
+      pendingPlanid: target.getPlanId() !== sub.getPlanId() ? target.getPlanId() : null,
+      pendingCycle: cycleChanged ? cycle : null,
+      effective: addDaysToDate(sub.getCurrentPeriodEnd()!.slice(0, 10), 1),
+      label: cycleChanged ? `${target.getName()} ${cycle === "YEARLY" ? "anual" : "mensal"}` : target.getName(),
+    };
   }
 
   private async assertCanChange(sub: Subscription, now: string): Promise<void> {
@@ -166,9 +237,8 @@ export class PlanChangeService {
 
   /* ------------------------------- Upgrade -------------------------------- */
 
-  private async upgrade(input: ChangePlanInput, sub: Subscription, target: Plan, targetPrice: number, now: string): Promise<ChangePlanResult> {
+  private async upgrade(input: ChangePlanInput, sub: Subscription, target: Plan, targetPrice: number, diff: number): Promise<ChangePlanResult> {
     assertFits(target, (await getPlanLimits(db, sub.getBarbershopId())).active);
-    const diff = await this.proratedDifference(sub, targetPrice, now);
     const today = billingDate();
 
     if (diff < MIN_CHARGE_VALUE) {
@@ -184,12 +254,8 @@ export class PlanChangeService {
       return this.result(input.barbershopid, "UPGRADE", "APPROVED", 0, `Plano alterado para ${target.getName()}.`);
     }
 
-    if (!this.gateway.isConfigured()) {
-      throw new BillingError(503, "PAYMENT_NOT_CONFIGURED", "Integração de pagamento não configurada.");
-    }
-    if (!(await this.cards.getActiveCard(input.barbershopid))) {
-      throw new BillingError(409, "NO_PAYMENT_METHOD", "Cadastre os dados de pagamento para fazer o upgrade.");
-    }
+    this.assertCanChargeUpgrade();
+    if (!(await this.cards.getActiveCard(input.barbershopid))) throw noCardForUpgrade();
 
     const paymentid = randomUUID().slice(0, 30);
     await db.query(
@@ -244,6 +310,12 @@ export class PlanChangeService {
     return delta <= 0 ? 0 : round2((delta * remaining) / total);
   }
 
+  private assertCanChargeUpgrade(): void {
+    if (!this.gateway.isConfigured()) {
+      throw new BillingError(503, "PAYMENT_NOT_CONFIGURED", "Integração de pagamento não configurada.");
+    }
+  }
+
   private async cancelUpgradeInvoice(paymentid: string): Promise<void> {
     await db.query(
       `UPDATE subscription_payment p
@@ -288,6 +360,10 @@ export class PlanChangeService {
 
 function priceOf(plan: Plan, cycle: BillingCycleType): number {
   return Number(cycle === "YEARLY" ? plan.getPriceYearly() : plan.getPriceMonthly());
+}
+
+function noCardForUpgrade(): BillingError {
+  return new BillingError(409, "NO_PAYMENT_METHOD", "Cadastre os dados de pagamento para fazer o upgrade.");
 }
 
 function assertFits(plan: Plan, active: number): void {

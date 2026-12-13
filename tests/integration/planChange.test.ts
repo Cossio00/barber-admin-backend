@@ -230,6 +230,22 @@ describe('troca de plano, limites e histórico', () => {
       }
     });
 
+    it('upgrade para um plano com limite menor que os profissionais ativos -> 409 (prévia e troca)', async () => {
+      const owner = await subscribed('pc-up-limit');
+      await addBarbers(owner, 1); // dono + 1
+      await db.query(`UPDATE plan SET max_barbers = 1 WHERE planid = 'plan_pro'`);
+      try {
+        const pv = await api().get('/subscription/change-plan-preview').set(auth(owner.token)).query({ planid: 'plan_pro', cycle: 'MONTHLY' });
+        expect(pv.body.error).toBe('PLAN_TOO_SMALL');
+        const res = await change(owner, 'plan_pro');
+        expect(res.status).toBe(409);
+        expect(res.body.error).toBe('PLAN_TOO_SMALL');
+        expect(await upgradeInvoice(owner)).toBeUndefined();
+      } finally {
+        await db.query(`UPDATE plan SET max_barbers = 6 WHERE planid = 'plan_pro'`);
+      }
+    });
+
     it('upgrade substitui uma troca agendada', async () => {
       const owner = await subscribed('pc-replace', 'plan_pro');
       expect((await change(owner, 'plan_basico')).status).toBe(200);
@@ -431,6 +447,81 @@ describe('troca de plano, limites e histórico', () => {
       const token = (await api().post('/login').send({ email, password: PASSWORD })).body.data.token;
       expect((await api().post('/subscription/change-plan').set(auth(token)).send({ planid: 'plan_premium', cycle: 'MONTHLY' })).status).toBe(403);
       expect((await api().get('/subscription/invoices').set(auth(token))).status).toBe(403);
+    });
+  });
+
+  describe('prévia da troca (card 15)', () => {
+    const preview = (token: string, planid?: string, cycle?: string) =>
+      api().get('/subscription/change-plan-preview').set(auth(token)).query({ ...(planid ? { planid } : {}), ...(cycle ? { cycle } : {}) });
+    const snapshot = async (owner: Owner) => ({ sub: await sub(owner), invoices: (await invoices(owner)).length, charges: chargeCalls() });
+
+    it('upgrade: mostra o valor e o cartão, não grava nada, e bate com o que a troca cobra', async () => {
+      const owner = await subscribed('pc-pv-up');
+      await periodOf(owner, 10, 30);
+      const before = await snapshot(owner);
+      const res = await preview(owner.token, 'plan_pro', 'MONTHLY');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({
+        type: 'UPGRADE', planid: 'plan_pro', plan_name: 'Pro', cycle: 'MONTHLY', price: 89.9, charge_value: 26.67,
+        effective_at: today(), card: { brand: expect.any(String), last4: APPROVED_CARD.slice(-4) },
+        message: 'Cobraremos R$ 26,67 agora, proporcional aos dias que faltam no período. O plano muda para Pro assim que o pagamento for aprovado.',
+      });
+      expect(await snapshot(owner)).toEqual(before);
+      expect((await change(owner, 'plan_pro')).body.data.charged_value).toBe(res.body.data.charge_value);
+    });
+
+    it('upgrade abaixo de R$ 5,00: sem cobrança e sem cartão', async () => {
+      const owner = await subscribed('pc-pv-small');
+      await periodOf(owner, 29, 30);
+      const res = await preview(owner.token, 'plan_pro', 'MONTHLY');
+      expect(res.body.data).toMatchObject({ type: 'UPGRADE', charge_value: 0, card: null, message: 'O plano muda para Pro na hora, sem cobrança adicional.' });
+    });
+
+    it('upgrade com cobrança e sem cartão -> 409 NO_PAYMENT_METHOD', async () => {
+      const owner = await subscribed('pc-pv-nocard');
+      await db.query(`UPDATE payment_card SET status = 'REPLACED' WHERE barbershopid = ?`, [owner.barbershopid]);
+      expect((await preview(owner.token, 'plan_pro', 'MONTHLY')).body.error).toBe('NO_PAYMENT_METHOD');
+    });
+
+    it('downgrade e troca de ciclo: agendados, com a data em que valem; nada é gravado', async () => {
+      const owner = await subscribed('pc-pv-down', 'plan_pro');
+      const before = await snapshot(owner);
+      const effective = addDaysToDate(before.sub.current_period_end.slice(0, 10), 1);
+      const down = await preview(owner.token, 'plan_basico', 'MONTHLY');
+      expect(down.body.data).toMatchObject({
+        type: 'SCHEDULED', planid: 'plan_basico', price: 49.9, charge_value: 0, card: null, effective_at: effective,
+        message: `Plano alterado para Básico a partir de ${effective.split('-').reverse().join('/')}.`,
+      });
+      const yearly = await preview(owner.token, 'plan_premium', 'YEARLY');
+      expect(yearly.body.data).toMatchObject({ type: 'SCHEDULED', cycle: 'YEARLY', price: 1499, effective_at: effective });
+      expect(yearly.body.data.message).toContain('Premium anual');
+      expect(await snapshot(owner)).toEqual(before);
+    });
+
+    it('plano atual: com troca agendada -> REVERTED; sem troca -> 409 SAME_PLAN', async () => {
+      const owner = await subscribed('pc-pv-same', 'plan_pro');
+      expect((await preview(owner.token, 'plan_pro', 'MONTHLY')).body.error).toBe('SAME_PLAN');
+      expect((await change(owner, 'plan_basico')).status).toBe(200);
+      const res = await preview(owner.token, 'plan_pro', 'MONTHLY');
+      expect(res.body.data).toMatchObject({ type: 'REVERTED', effective_at: null, message: 'A troca agendada será cancelada e você continua no plano Pro.' });
+      expect((await sub(owner)).pending_planid).toBe('plan_basico');
+    });
+
+    it('mesmas recusas da troca: plano pequeno, trial, entrada inválida e barber', async () => {
+      const owner = await subscribed('pc-pv-err', 'plan_pro');
+      await addBarbers(owner, 3);
+      expect((await preview(owner.token, 'plan_basico', 'MONTHLY')).body).toMatchObject({ error: 'PLAN_TOO_SMALL', message: 'Desative 2 profissional(is) antes de mudar para este plano.' });
+      expect((await preview(owner.token, 'plan_x', 'MONTHLY')).status).toBe(400);
+      expect((await preview(owner.token, 'plan_pro', 'WEEKLY')).body.error).toBe('INVALID_CYCLE');
+      expect((await preview(owner.token)).status).toBe(400);
+
+      const trial = await registerOwner('pc-pv-trial');
+      expect((await preview(trial.token, 'plan_pro', 'MONTHLY')).body.error).toBe('USE_CHECKOUT');
+
+      const email = uniqueEmail('pc-pv-barber');
+      await api().post('/barber').set(auth(trial.token)).send({ username: 'Barbeiro', email, password: PASSWORD, phone: uniquePhone() });
+      const token = (await api().post('/login').send({ email, password: PASSWORD })).body.data.token;
+      expect((await preview(token, 'plan_pro', 'MONTHLY')).status).toBe(403);
     });
   });
 

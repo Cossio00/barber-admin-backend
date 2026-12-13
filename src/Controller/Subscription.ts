@@ -132,6 +132,16 @@ async function changePlan(req: any, res: any) {
   }
 }
 
+/** GET /subscription/change-plan-preview?planid=&cycle= (card 15): o que a troca fará, sem gravar nada. */
+async function changePlanPreview(req: any, res: any) {
+  try {
+    const data = await planChangeService.previewChange({ barbershopid: req.barbershopid, planid: req.query.planid, cycle: req.query.cycle });
+    return ApiResponse.success(res, "Prévia da troca de plano", data);
+  } catch (err: any) {
+    return handleBillingError(res, err, "Error on plan change preview:", "Erro interno ao calcular a troca de plano", "CHANGE_PLAN_PREVIEW_FAILED");
+  }
+}
+
 /** GET /subscription/invoices (card 13): faturas com as remessas. */
 async function getInvoices(req: any, res: any) {
   try {
@@ -142,4 +152,4 @@ async function getInvoices(req: any, res: any) {
   }
 }
 
-export { getPlans, getSubscription, checkout, cancelPreview, cancel, reactivate, changePlan, getInvoices };
+export { getPlans, getSubscription, checkout, cancelPreview, cancel, reactivate, changePlan, changePlanPreview, getInvoices };
