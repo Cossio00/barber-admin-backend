@@ -3,7 +3,7 @@ import { AsaasError, paymentGateway, PaymentGateway } from "../Integration/Asaas
 import { Invoice } from "../Model/Invoice";
 import { Subscription } from "../Model/Subscription";
 import { addDaysToDate, nowBillingDateTime } from "../Utils/BillingDates";
-import { InvoiceCancelReason } from "../Utils/InvoiceStatus";
+import { InvoiceCancelReason, InvoiceOrigin } from "../Utils/InvoiceStatus";
 import { SubscriptionStatus } from "../Utils/SubscriptionStatus";
 import { BillingEngine, billingEngine } from "./BillingEngine";
 import { BillingError } from "./BillingError";
@@ -50,7 +50,7 @@ const DETAIL_MAX = 500;
 const CANCELABLE = new Set<string>([SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE]);
 
 type Plan =
-  | { type: "REFUND"; invoice: Invoice; backToTrial: boolean }
+  | { type: "REFUND"; invoices: Invoice[]; backToTrial: boolean }
   | { type: "IMMEDIATE" }
   | { type: "END_OF_PERIOD" };
 
@@ -71,7 +71,7 @@ export class CancellationService {
     if (plan.type === "REFUND") {
       return {
         type: "REFUND",
-        refund_value: Number(plan.invoice.getPaidValue() ?? plan.invoice.getValue()),
+        refund_value: totalPaid(plan.invoices),
         access_until: plan.backToTrial ? sub.getTrialEndsAt() : null,
         back_to_trial: plan.backToTrial,
       };
@@ -91,7 +91,7 @@ export class CancellationService {
       const now = nowBillingDateTime();
       const plan = await this.plan(sub, now);
 
-      if (plan.type === "REFUND") return this.cancelWithRefund(sub, plan.invoice, plan.backToTrial, reason, detail);
+      if (plan.type === "REFUND") return this.cancelWithRefund(sub, plan.invoices, plan.backToTrial, reason, detail);
 
       if (plan.type === "IMMEDIATE") {
         await db.transaction(async (tx) => {
@@ -146,10 +146,10 @@ export class CancellationService {
 
   /** Decide o tipo de cancelamento. */
   private async plan(sub: Subscription, now: string): Promise<Plan> {
-    const invoice = await this.firstPurchaseInvoice(sub, now);
-    if (invoice) {
+    const invoices = await this.regretInvoices(sub, now);
+    if (invoices) {
       const trialEnd = sub.getTrialEndsAt();
-      return { type: "REFUND", invoice, backToTrial: !!trialEnd && trialEnd > now };
+      return { type: "REFUND", invoices, backToTrial: !!trialEnd && trialEnd > now };
     }
     const periodEnd = sub.getCurrentPeriodEnd();
     if (!periodEnd || periodEnd < now) return { type: "IMMEDIATE" };
@@ -157,11 +157,12 @@ export class CancellationService {
   }
 
   /**
-   * Fatura da 1ª compra elegível ao arrependimento: a 1ª fatura paga da história da barbearia (a assinatura é uma
-   * linha só por barbearia), ainda PAID, dentro de 7 dias de `first_paid_at`. Vale uma vez: se qualquer fatura já
-   * teve estorno ou chargeback, o arrependimento foi usado (não depende de comparar horários).
+   * Faturas a estornar no arrependimento, ou null se não vale: a 1ª fatura paga da história da barbearia (a
+   * assinatura é uma linha só por barbearia), ainda PAID, dentro de 7 dias de `first_paid_at`, mais as diferenças
+   * de upgrade pagas desde então (card 13: o estorno é integral). Vale uma vez: se qualquer fatura já teve estorno
+   * ou chargeback, o arrependimento foi usado (não depende de comparar horários).
    */
-  private async firstPurchaseInvoice(sub: Subscription, now: string): Promise<Invoice | null> {
+  private async regretInvoices(sub: Subscription, now: string): Promise<Invoice[] | null> {
     const firstPaid = sub.getFirstPaidAt();
     if (!firstPaid) return null;
     const deadline = `${addDaysToDate(firstPaid.slice(0, 10), REFUND_WINDOW_DAYS)} ${firstPaid.slice(11, 19)}`;
@@ -171,24 +172,29 @@ export class CancellationService {
       [sub.getSubscriptionId()]
     );
     const used = rows.some((r: any) => Number(r.refunded_value ?? 0) > 0 || ["REFUND", "CHARGEBACK"].includes(r.cancel_reason));
-    if (used || rows.length === 0) return null;
-    const first = new Invoice(rows[0]);
-    return first.getStatus() === "PAID" && first.getAsaasPaymentId() ? first : null;
+    if (used) return null;
+    const invoices = rows.map((r: any) => new Invoice(r));
+    const first = invoices.find((i: Invoice) => i.getOrigin() !== InvoiceOrigin.UPGRADE);
+    if (!first || first.getStatus() !== "PAID" || !first.getAsaasPaymentId()) return null;
+    const upgrades = invoices.filter((i: Invoice) => i.getOrigin() === InvoiceOrigin.UPGRADE && i.getStatus() === "PAID" && i.getAsaasPaymentId());
+    return [first, ...upgrades];
   }
 
   /**
-   * Estorno integral e encerramento, sob o lock da fatura (o webhook do estorno espera e só registra os valores).
-   * Se o estorno falhar, nada muda. Se o estorno já tiver sido feito (nova tentativa depois de uma falha no
-   * banco), não estorna de novo: só registra.
+   * Estorno integral e encerramento, sob o lock de cada fatura (o webhook do estorno espera e só registra os
+   * valores). Primeiro estorna tudo no Asaas, depois grava numa transação: se um estorno falhar, nada muda no
+   * banco e a nova tentativa pula o que o Asaas já mostra estornado (não estorna duas vezes).
    */
-  private async cancelWithRefund(sub: Subscription, invoice: Invoice, backToTrial: boolean, reason: CancelReason, detail: string | null): Promise<CancelResult> {
-    const paymentId = invoice.getAsaasPaymentId()!;
-    const value = Number(invoice.getPaidValue() ?? invoice.getValue());
+  private async cancelWithRefund(sub: Subscription, invoices: Invoice[], backToTrial: boolean, reason: CancelReason, detail: string | null): Promise<CancelResult> {
+    const total = totalPaid(invoices);
 
-    const locked = await db.withLock(`charge:${invoice.getPaymentId()}`, 10, async () => {
+    const locked = await withLocks(invoices.map((i) => `charge:${i.getPaymentId()}`), async () => {
       try {
-        const current = await this.gateway.getPayment(paymentId);
-        if (String(current.status) !== "REFUNDED") await this.gateway.refundPayment(paymentId);
+        for (const invoice of invoices) {
+          const paymentId = invoice.getAsaasPaymentId()!;
+          const current = await this.gateway.getPayment(paymentId);
+          if (String(current.status) !== "REFUNDED") await this.gateway.refundPayment(paymentId);
+        }
       } catch (err) {
         if (err instanceof AsaasError) {
           if (err.kind === "NOT_CONFIGURED") throw new BillingError(503, "PAYMENT_NOT_CONFIGURED", err.message);
@@ -199,12 +205,14 @@ export class CancellationService {
 
       const now = nowBillingDateTime();
       await db.transaction(async (tx) => {
-        await tx.query(
-          `UPDATE subscription_payment
-              SET status = 'CANCELED', cancel_reason = ?, canceled_at = ?, refunded_value = ?, asaas_status = 'REFUNDED', next_attempt_at = NULL
-            WHERE paymentid = ? AND status = 'PAID'`,
-          [InvoiceCancelReason.REFUND, now, value, invoice.getPaymentId()]
-        );
+        for (const invoice of invoices) {
+          await tx.query(
+            `UPDATE subscription_payment
+                SET status = 'CANCELED', cancel_reason = ?, canceled_at = ?, refunded_value = ?, asaas_status = 'REFUNDED', next_attempt_at = NULL
+              WHERE paymentid = ? AND status = 'PAID'`,
+            [InvoiceCancelReason.REFUND, now, Number(invoice.getPaidValue() ?? invoice.getValue()), invoice.getPaymentId()]
+          );
+        }
         if (backToTrial) {
           await tx.query(
             `UPDATE subscription_payment SET status = 'CANCELED', cancel_reason = ?, canceled_at = ?, next_attempt_at = NULL
@@ -218,10 +226,10 @@ export class CancellationService {
         await recordCancelReason(tx, sub.getSubscriptionId(), reason, detail);
       });
     });
-    if (!locked.acquired) {
+    if (!locked) {
       throw new BillingError(409, "CHARGE_IN_PROGRESS", "Há uma operação de pagamento em andamento. Tente novamente em instantes.");
     }
-    return this.result("REFUND", sub.getBarbershopId(), value);
+    return this.result("REFUND", sub.getBarbershopId(), total);
   }
 
   /** Reconcilia remessas sem resposta das faturas em aberto; se continuarem sem resposta, 409. */
@@ -263,6 +271,21 @@ export class CancellationService {
       trial_ends_at: sub.getStatus() === SubscriptionStatus.TRIALING ? sub.getTrialEndsAt() : null,
     };
   }
+}
+
+function totalPaid(invoices: Invoice[]): number {
+  return Math.round(invoices.reduce((sum, i) => sum + Number(i.getPaidValue() ?? i.getValue()), 0) * 100) / 100;
+}
+
+/** Pega os locks em sequência (sempre na mesma ordem: a do arrependimento). false se algum estava ocupado. */
+async function withLocks(names: string[], fn: () => Promise<void>): Promise<boolean> {
+  if (names.length === 0) {
+    await fn();
+    return true;
+  }
+  const [first, ...rest] = names;
+  const locked = await db.withLock(first, 10, () => withLocks(rest, fn));
+  return locked.acquired && locked.result;
 }
 
 function validateReason(reason: unknown, detail: unknown): { reason: CancelReason; detail: string | null } {

@@ -13,7 +13,8 @@ export const InvoiceStatus = {
 } as const;
 export type InvoiceStatusType = (typeof InvoiceStatus)[keyof typeof InvoiceStatus];
 
-export const InvoiceOrigin = { CHECKOUT: "CHECKOUT", RENEWAL: "RENEWAL" } as const;
+/** UPGRADE (card 13): diferença proporcional de um upgrade no meio do período; não muda o período pago. */
+export const InvoiceOrigin = { CHECKOUT: "CHECKOUT", RENEWAL: "RENEWAL", UPGRADE: "UPGRADE" } as const;
 export type InvoiceOriginType = (typeof InvoiceOrigin)[keyof typeof InvoiceOrigin];
 
 export const InvoiceCancelReason = {
@@ -23,10 +24,11 @@ export const InvoiceCancelReason = {
   REFUND: "REFUND",
   CHARGEBACK: "CHARGEBACK",
   SUBSCRIPTION_CANCELED: "SUBSCRIPTION_CANCELED",
+  UPGRADE_FAILED: "UPGRADE_FAILED", // cobrança do upgrade recusada ou não processada: o upgrade não acontece
 } as const;
 export type InvoiceCancelReasonType = (typeof InvoiceCancelReason)[keyof typeof InvoiceCancelReason];
 
-export const AttemptOrigin = { CHECKOUT: "CHECKOUT", SCHEDULED: "SCHEDULED", CARD_UPDATE: "CARD_UPDATE" } as const;
+export const AttemptOrigin = { CHECKOUT: "CHECKOUT", SCHEDULED: "SCHEDULED", CARD_UPDATE: "CARD_UPDATE", UPGRADE: "UPGRADE" } as const;
 export type AttemptOriginType = (typeof AttemptOrigin)[keyof typeof AttemptOrigin];
 
 export const AttemptResult = {

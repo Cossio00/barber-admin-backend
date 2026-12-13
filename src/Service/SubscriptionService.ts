@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import db, { TransactionClient } from "../dbConfig/db";
 import { Plan } from "../Model/Plan";
 import { Subscription } from "../Model/Subscription";
-import { anchorDayOf, computeTrialEndsAt, daysLeftInTrial, nowBillingDateTime } from "../Utils/BillingDates";
+import { addDaysToDate, anchorDayOf, computeTrialEndsAt, daysLeftInTrial, nowBillingDateTime } from "../Utils/BillingDates";
 import { Invoice } from "../Model/Invoice";
 import { InvoiceCancelReasonType, InvoiceOrigin, InvoiceStatus } from "../Utils/InvoiceStatus";
 import { AccessLevel, getAccessLevel, SubscriptionStatus } from "../Utils/SubscriptionStatus";
@@ -86,6 +86,31 @@ async function countActiveProfessionals(barbershopid: string): Promise<number> {
   return Number(rows[0].total);
 }
 
+export type PlanLimits = { maxBarbers: number | null; active: number };
+
+/**
+ * Limite de profissionais que vale agora (card 13): o do plano atual e, com downgrade agendado, o menor dos dois
+ * (decisão de 13/12/2026: nunca fica acima do limite quando a troca entra). null = sem limite. Dentro de uma
+ * transação, trava a linha da assinatura: cadastros e trocas de plano concorrentes ficam em fila.
+ */
+async function getPlanLimits(q: Queryable, barbershopid: string): Promise<PlanLimits> {
+  const rows: any = await q.query(
+    `SELECT p.max_barbers AS current_max, pp.max_barbers AS pending_max, s.pending_planid
+       FROM subscription s
+       JOIN plan p ON p.planid = s.planid
+       LEFT JOIN plan pp ON pp.planid = s.pending_planid
+      WHERE s.barbershopid = ? FOR UPDATE`,
+    [barbershopid]
+  );
+  const count: any = await q.query(`SELECT COUNT(*) AS total FROM users WHERE barbershopid = ? AND active = 1`, [barbershopid]);
+  const active = Number(count[0].total);
+  if (rows.length === 0) return { maxBarbers: null, active };
+  const limits = [rows[0].current_max, rows[0].pending_planid ? rows[0].pending_max : null]
+    .filter((v: any) => v !== null && v !== undefined)
+    .map(Number);
+  return { maxBarbers: limits.length > 0 ? Math.min(...limits) : null, active };
+}
+
 /** Resumo enviado no login. */
 function toLoginSummary(sub: Subscription) {
   const access = sub.getAccessLevel();
@@ -110,7 +135,8 @@ async function getSubscriptionDetails(barbershopid: string) {
   const activeProfessionals = await countActiveProfessionals(barbershopid);
 
   const plan = planById(sub.getPlanId());
-  const pendingPlan = sub.getPendingPlanId() ? planById(sub.getPendingPlanId()) : null;
+  // Troca agendada (card 13): de plano, de ciclo ou dos dois.
+  const pendingPlan = sub.hasPendingChange() ? planById(sub.getPendingPlanId() ?? sub.getPlanId()) : null;
   const now = nowBillingDateTime();
   const access = sub.getAccessLevel(now);
 
@@ -130,7 +156,9 @@ async function getSubscriptionDetails(barbershopid: string) {
       planid: pendingPlan.planid,
       name: pendingPlan.name,
       max_barbers: pendingPlan.max_barbers,
-      cycle: sub.getPendingCycle(),
+      cycle: sub.getPendingCycle() ?? sub.getCycle(),
+      price: sub.getPendingPrice(),
+      effective_at: sub.getCurrentPeriodEnd() ? addDaysToDate(sub.getCurrentPeriodEnd()!.slice(0, 10), 1) : null,
     },
     days_left_in_trial:
       sub.getStatus() === SubscriptionStatus.TRIALING ? daysLeftInTrial(sub.getTrialEndsAt(), now) : null,
@@ -198,6 +226,7 @@ async function getBarbershopAccess(barbershopid: string): Promise<{ access: Acce
  * Cortesia (`comped`) nunca é alterada.
  */
 async function activate(q: Queryable, subscriptionid: string, invoice: Invoice, now: string = nowBillingDateTime()): Promise<void> {
+  if (invoice.getOrigin() === InvoiceOrigin.UPGRADE) return applyUpgrade(q, subscriptionid, invoice);
   const isNewSale = invoice.getOrigin() === InvoiceOrigin.CHECKOUT;
   const anchor = anchorDayOf(invoice.getPeriodStart().slice(0, 10));
   await q.query(
@@ -211,6 +240,7 @@ async function activate(q: Queryable, subscriptionid: string, invoice: Invoice, 
             billing_anchor_day = IF(?, ?, COALESCE(billing_anchor_day, ?)),
             pending_planid = IF(? OR pending_planid = ?, NULL, pending_planid),
             pending_cycle = IF(? OR pending_cycle = ?, NULL, pending_cycle),
+            pending_price = IF(pending_planid IS NULL AND pending_cycle IS NULL, NULL, pending_price),
             cancel_at_period_end = IF(?, 0, cancel_at_period_end),
             canceled_at = IF(?, NULL, canceled_at),
             cancel_reason = IF(?, NULL, cancel_reason),
@@ -227,6 +257,20 @@ async function activate(q: Queryable, subscriptionid: string, invoice: Invoice, 
       isNewSale, isNewSale, isNewSale, isNewSale,
       subscriptionid,
     ]
+  );
+}
+
+/**
+ * Upgrade pago (card 13): plano novo na hora, com o preço atual da tabela congelado dali em diante. O período,
+ * o ciclo e a âncora não mudam; uma troca agendada é descartada (o upgrade a substitui).
+ */
+async function applyUpgrade(q: Queryable, subscriptionid: string, invoice: Invoice): Promise<void> {
+  await q.query(
+    `UPDATE subscription s JOIN plan p ON p.planid = ?
+        SET s.planid = p.planid, s.price = IF(s.cycle = 'YEARLY', p.price_yearly, p.price_monthly),
+            s.pending_planid = NULL, s.pending_cycle = NULL, s.pending_price = NULL
+      WHERE s.subscriptionid = ? AND s.status IN ('active', 'past_due') AND s.cycle = ?`,
+    [invoice.getPlanId(), subscriptionid, invoice.getCycle()]
   );
 }
 
@@ -302,7 +346,7 @@ async function returnToTrial(q: Queryable, subscriptionid: string, now: string =
   await q.query(
     `UPDATE subscription
         SET status = 'trialing', planid = ?, cycle = 'MONTHLY', price = NULL, current_period_end = NULL,
-            sale_date = NULL, billing_anchor_day = NULL, pending_planid = NULL, pending_cycle = NULL,
+            sale_date = NULL, billing_anchor_day = NULL, pending_planid = NULL, pending_cycle = NULL, pending_price = NULL,
             cancel_at_period_end = 0, canceled_at = ?, past_due_since = NULL, suspended_at = NULL
       WHERE subscriptionid = ? AND status <> 'comped'`,
     [planid, now, subscriptionid]
@@ -342,6 +386,7 @@ export {
   listActivePlans,
   findSubscription,
   countActiveProfessionals,
+  getPlanLimits,
   createTrialSubscription,
   getOrCreateSubscription,
   getSubscriptionDetails,
