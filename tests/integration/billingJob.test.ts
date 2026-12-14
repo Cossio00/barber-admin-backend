@@ -494,4 +494,94 @@ describe('agendador de cobranças', () => {
     delete process.env.BILLING_JOB_ENABLED;
     expect(JSON.stringify(warn.mock.calls)).toMatch(/BILLING_RETRY_SCHEDULE inválido/);
   });
+
+  /* --------------------- GET /subscription com atraso (card 16) --------------------- */
+
+  describe('GET /subscription explica o atraso (card 16)', () => {
+    const details = async (owner: Owner) => (await api().get('/subscription').set(auth(owner.token))).body.data;
+
+    it('em dia: sem billing_issue, sem datas de suspensão', async () => {
+      const owner = await activeOwner('job-gi-ok');
+      expect(await details(owner)).toMatchObject({ billing_issue: null, suspended_at: null, cancels_at: null });
+      await run(); // renovação aprovada
+      expect((await details(owner)).billing_issue).toBeNull();
+    });
+
+    it('past_due: vencimento, valor, próxima tentativa, prazo e a última recusa', async () => {
+      const owner = await activeOwner('job-gi-pd');
+      sim.chargeQueue.push('REFUSED');
+      await run();
+      const d = await details(owner);
+      expect(d.status).toBe('past_due');
+      expect(d.billing_issue).toEqual({
+        due_date: today(),
+        value: 89.9,
+        next_attempt_at: `${addDaysToDate(today(), 1)} 00:00:00`,
+        deadline: addDaysToDate(today(), 6),
+        last_failure: {
+          result: 'REFUSED',
+          message: 'Transação não autorizada. Verifique os dados do cartão de crédito e tente novamente.',
+          card_brand: 'MASTERCARD',
+          card_last4: APPROVED_CARD.slice(-4),
+          attempted_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/),
+        },
+      });
+      expect(d).toMatchObject({ suspended_at: null, cancels_at: null });
+    });
+
+    it('o prazo segue BILLING_RETRY_SCHEDULE', async () => {
+      process.env.BILLING_RETRY_SCHEDULE = '0,2,5';
+      const owner = await activeOwner('job-gi-sched');
+      sim.chargeQueue.push('REFUSED');
+      await run();
+      expect((await details(owner)).billing_issue).toMatchObject({ deadline: addDaysToDate(today(), 5), next_attempt_at: `${addDaysToDate(today(), 2)} 00:00:00` });
+    });
+
+    it('suspensa: sem próxima tentativa, com a data em que será cancelada (BILLING_SUSPENDED_CANCEL_DAYS)', async () => {
+      process.env.BILLING_RETRY_SCHEDULE = '0,1';
+      const owner = await activeOwner('job-gi-susp');
+      sim.chargeQueue.push('REFUSED', 'REFUSED');
+      await run();
+      await run(1);
+      const s = await sub(owner);
+      let d = await details(owner);
+      expect(d.status).toBe('suspended');
+      expect(d.suspended_at).toBe(s.suspended_at);
+      expect(d.cancels_at).toBe(addDaysToDate(s.suspended_at.slice(0, 10), 30));
+      expect(d.billing_issue).toMatchObject({ next_attempt_at: null, deadline: addDaysToDate(today(), 1), last_failure: { result: 'REFUSED' } });
+      process.env.BILLING_SUSPENDED_CANCEL_DAYS = '10';
+      d = await details(owner);
+      expect(d.cancels_at).toBe(addDaysToDate(s.suspended_at.slice(0, 10), 10));
+    });
+
+    it('erro do Asaas (assinatura segue ativa) aparece como última falha ERROR', async () => {
+      const owner = await activeOwner('job-gi-err');
+      sim.chargeQueue.push('ERROR_500');
+      await run();
+      const d = await details(owner);
+      expect(d.status).toBe('active');
+      expect(d.billing_issue).toMatchObject({ due_date: today(), last_failure: { result: 'ERROR' } });
+    });
+
+    it('com várias falhas, mostra a mais recente', async () => {
+      const owner = await activeOwner('job-gi-last');
+      sim.chargeQueue.push('ERROR_500', 'REFUSED');
+      await run();
+      await run(1);
+      expect((await details(owner)).billing_issue.last_failure).toMatchObject({ result: 'REFUSED' });
+    });
+
+    it('regularizada pela troca de cartão: billing_issue some', async () => {
+      const owner = await activeOwner('job-gi-fix');
+      sim.chargeQueue.push('REFUSED');
+      await run();
+      const put = await api().put('/billing/payment-method').set(auth(owner.token)).send({
+        cpfCnpj: CPF,
+        card: { holderName: 'JOAO', number: APPROVED_CARD, expiryMonth: '12', expiryYear: '2030', ccv: '123' },
+        holder: { name: 'João', email: 'joao@email.com', cpfCnpj: CPF, postalCode: '01310100', addressNumber: '1', phone: '11987654321' },
+      });
+      expect(put.body.data.charge).toMatchObject({ result: 'APPROVED' });
+      expect(await details(owner)).toMatchObject({ status: 'active', billing_issue: null });
+    });
+  });
 });
