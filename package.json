@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "nodemon --exec npx ts-node src/app.ts",
     "build": "tsc",
-    "start": "node dist/app.js"
+    "start": "node dist/app.js",
+    "db:migrate": "node src/dbconfig/migrate.mjs",
+    "db:migrate:status": "node src/dbconfig/migrate.mjs status",
+    "db:migrate:baseline": "node src/dbconfig/migrate.mjs baseline"
   },
   "repository": {
     "type": "git",
