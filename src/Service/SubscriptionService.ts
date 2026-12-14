@@ -6,6 +6,7 @@ import { addDaysToDate, anchorDayOf, computeTrialEndsAt, daysLeftInTrial, nowBil
 import { Invoice } from "../Model/Invoice";
 import { InvoiceCancelReasonType, InvoiceOrigin, InvoiceStatus } from "../Utils/InvoiceStatus";
 import { AccessLevel, getAccessLevel, SubscriptionStatus } from "../Utils/SubscriptionStatus";
+import { lastAttemptDay, retryScheduleFromEnv, suspendedCancelDays } from "../Utils/RetrySchedule";
 
 /**
  * Regras de assinatura da barbearia: trial, consulta, nível de acesso e cache.
@@ -122,6 +123,38 @@ function toLoginSummary(sub: Subscription) {
   };
 }
 
+/**
+ * Renovação em aberto (emitida ou com erro de cobrança), para a tela explicar o atraso (card 16):
+ * vencimento, valor, próxima tentativa, prazo antes da suspensão (último dia do calendário) e a última
+ * remessa recusada ou com erro. null quando não há renovação em aberto.
+ */
+async function getBillingIssue(subscriptionid: string) {
+  const rows: any = await db.query(
+    `SELECT paymentid, value, due_date, next_attempt_at FROM subscription_payment
+      WHERE subscriptionid = ? AND origin = ? AND status IN (?, ?)
+      ORDER BY due_date DESC LIMIT 1`,
+    [subscriptionid, InvoiceOrigin.RENEWAL, InvoiceStatus.ISSUED, InvoiceStatus.FAILED]
+  );
+  if (rows.length === 0) return null;
+  const inv = rows[0];
+  const due = String(inv.due_date).slice(0, 10);
+  const failures: any = await db.query(
+    `SELECT result, error_message, card_brand, card_last4, requested_at FROM billing_attempt
+      WHERE paymentid = ? AND result IN ('REFUSED', 'ERROR') ORDER BY requested_at DESC LIMIT 1`,
+    [inv.paymentid]
+  );
+  const f = failures[0];
+  return {
+    due_date: due,
+    value: Number(inv.value),
+    next_attempt_at: inv.next_attempt_at ?? null,
+    deadline: lastAttemptDay(due, retryScheduleFromEnv()),
+    last_failure: f
+      ? { result: f.result, message: f.error_message ?? null, card_brand: f.card_brand ?? null, card_last4: f.card_last4 ?? null, attempted_at: f.requested_at }
+      : null,
+  };
+}
+
 /** Dados completos da assinatura (contrato de GET /subscription). */
 async function getSubscriptionDetails(barbershopid: string) {
   const sub = await getOrCreateSubscription(barbershopid);
@@ -162,6 +195,14 @@ async function getSubscriptionDetails(barbershopid: string) {
     },
     days_left_in_trial:
       sub.getStatus() === SubscriptionStatus.TRIALING ? daysLeftInTrial(sub.getTrialEndsAt(), now) : null,
+    // Card 16: atraso e suspensão.
+    suspended_at: sub.getStatus() === SubscriptionStatus.SUSPENDED ? sub.getSuspendedAt() : null,
+    /** Suspensa: data a partir da qual o job cancela a assinatura. */
+    cancels_at:
+      sub.getStatus() === SubscriptionStatus.SUSPENDED && sub.getSuspendedAt()
+        ? addDaysToDate(sub.getSuspendedAt()!.slice(0, 10), suspendedCancelDays())
+        : null,
+    billing_issue: await getBillingIssue(sub.getSubscriptionId()),
   };
 }
 

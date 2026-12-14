@@ -8,7 +8,7 @@ import {
 import { WebhookService, webhookService } from "../Service/WebhookService";
 import { addDaysToDate, anchorDayOf, billingDate, BillingCycleType, computeBillingPeriod, toBillingDateTime } from "../Utils/BillingDates";
 import { AttemptOrigin, AttemptResult, InvoiceCancelReason } from "../Utils/InvoiceStatus";
-import { firstAttemptAt, nextAttemptAfterRefusal, retryScheduleFromEnv } from "../Utils/RetrySchedule";
+import { firstAttemptAt, nextAttemptAfterRefusal, retryScheduleFromEnv, suspendedCancelDays } from "../Utils/RetrySchedule";
 
 /**
  * Agendador de cobranças (card 10). Roda uma vez por dia (node-cron no app.ts) e pode ser executado à mão
@@ -52,15 +52,9 @@ export type JobOptions = {
 export type JobResult = { ran: false } | { ran: true; summary: JobSummary };
 
 const WEBHOOK_MAX_PROCESS_ATTEMPTS = 4; // 1 na chegada + até 3 reprocessamentos
-const DEFAULT_SUSPENDED_CANCEL_DAYS = 30;
 const UNRESOLVED_SQL = `('PROCESSING', 'PENDING_ANALYSIS', 'TIMEOUT')`;
 /** Fatura sem remessa aguardando resposta: só essas podem ser canceladas pelo job. */
 const NO_UNRESOLVED_ATTEMPT = `NOT EXISTS (SELECT 1 FROM billing_attempt a WHERE a.paymentid = p.paymentid AND a.result IN ${UNRESOLVED_SQL})`;
-
-export function suspendedCancelDays(): number {
-  const value = Number(process.env.BILLING_SUSPENDED_CANCEL_DAYS);
-  return Number.isInteger(value) && value >= 1 ? value : DEFAULT_SUSPENDED_CANCEL_DAYS;
-}
 
 export function formatSummary(s: JobSummary): string {
   return Object.entries(s).map(([k, v]) => `${k}=${v}`).join(" ");

@@ -38,6 +38,14 @@ export function resetRetryScheduleWarning(): void {
   warned = false;
 }
 
+const DEFAULT_SUSPENDED_CANCEL_DAYS = 30;
+
+/** Dias suspensa até o job cancelar a assinatura (`BILLING_SUSPENDED_CANCEL_DAYS`, padrão 30). */
+export function suspendedCancelDays(): number {
+  const value = Number(process.env.BILLING_SUSPENDED_CANCEL_DAYS);
+  return Number.isInteger(value) && value >= 1 ? value : DEFAULT_SUSPENDED_CANCEL_DAYS;
+}
+
 const atMidnight = (ymd: string) => `${ymd} 00:00:00`;
 
 /** Data da 1ª remessa de uma fatura com vencimento `dueYmd`. */
