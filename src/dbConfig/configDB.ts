@@ -1,4 +1,3 @@
-console.log(process.env.DB_HOST)
 const config = {
     db: {
         host: process.env.DB_HOST || "localhost",

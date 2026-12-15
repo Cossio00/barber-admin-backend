@@ -208,6 +208,19 @@ describe('motor de cobrança e remessas', () => {
       expect((await sub(owner)).past_due_since).not.toBeNull();
     });
 
+    it('card 17: token não reconhecido pelo Asaas -> recusa padrão, sem o token na remessa nem na mensagem', async () => {
+      const { paymentid } = await activeWithInvoice('be-token');
+      const token = randomUUID();
+      // Resposta real do sandbox (15/12/2026).
+      sim.failNext('POST', /\/payments$/, { status: 400, body: { errors: [{ code: 'invalid_creditCard', description: `CreditCardToken ${token} não encontrado.` }] } });
+      const out = await engine.charge(paymentid, 'SCHEDULED');
+      expect(out).toMatchObject({ result: 'REFUSED', message: expect.stringMatching(/^Pagamento não autorizado/) });
+      const [attempt] = await attempts(paymentid);
+      expect(attempt).toMatchObject({ error_code: 'invalid_creditCard', http_status: 400 });
+      expect(JSON.stringify(attempt)).not.toContain(token);
+      expect(JSON.stringify(attempt.response_payload)).toContain('CreditCardToken *** não encontrado.');
+    });
+
     it('CT07: recusada no checkout -> fatura FAILED, assinatura continua trialing', async () => {
       const owner = await registerOwner('be-ct07');
       await cards.saveCard(cardInput(owner));
