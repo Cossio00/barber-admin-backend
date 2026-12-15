@@ -323,10 +323,13 @@ async function markPastDue(q: Queryable, subscriptionid: string, now: string = n
   );
 }
 
-/** Trial vencido sem assinatura paga. Devolve true se mudou. */
+/**
+ * Trial vencido sem assinatura paga. Quem se arrependeu durante o trial (`canceled_at` gravado por `returnToTrial`)
+ * termina `canceled`, com a data do pedido; os demais, `expired` (decisão D27-m). Devolve true se mudou.
+ */
 async function markExpired(q: Queryable, subscriptionid: string, now: string = nowBillingDateTime()): Promise<boolean> {
   const result: any = await q.query(
-    `UPDATE subscription SET status = 'expired' WHERE subscriptionid = ? AND status = 'trialing' AND trial_ends_at < ?`,
+    `UPDATE subscription SET status = IF(canceled_at IS NULL, 'expired', 'canceled') WHERE subscriptionid = ? AND status = 'trialing' AND trial_ends_at < ?`,
     [subscriptionid, now]
   );
   return Number(result?.affectedRows ?? 0) === 1;

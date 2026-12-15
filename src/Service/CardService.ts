@@ -47,13 +47,27 @@ export type SaveCardInput = {
   remoteIp: string;
 };
 
-const DEFAULT_MAX_SUBMISSIONS_PER_DAY = 5;
+const DEFAULT_MAX_SUBMISSIONS_PER_DAY = 2;
+const DEFAULT_MIN_INTERVAL_MINUTES = 60;
 const NAME_MAX = 100;
 
-/** Máximo de cartões enviados por barbearia em 24 h (BILLING_MAX_CARD_SUBMISSIONS_PER_DAY; padrão 5). */
+/** Máximo de cartões enviados por barbearia em 24 h (BILLING_MAX_CARD_SUBMISSIONS_PER_DAY; padrão 2, decisão D27-c). */
 export function maxCardSubmissionsPerDay(): number {
   const value = Number(process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY);
   return Number.isInteger(value) && value >= 1 ? value : DEFAULT_MAX_SUBMISSIONS_PER_DAY;
+}
+
+/** Intervalo mínimo entre dois envios (BILLING_CARD_MIN_INTERVAL_MINUTES; padrão 60; 0 desliga). */
+export function cardMinIntervalMinutes(): number {
+  const raw = process.env.BILLING_CARD_MIN_INTERVAL_MINUTES?.trim();
+  const value = Number(raw);
+  return raw && Number.isInteger(value) && value >= 0 ? value : DEFAULT_MIN_INTERVAL_MINUTES;
+}
+
+/** "45 min", "1 h", "23 h": espera arredondada para cima. */
+function waitText(seconds: number): string {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return minutes < 60 ? `${minutes} min` : `${Math.ceil(minutes / 60)} h`;
 }
 
 type ValidCard = {
@@ -141,19 +155,35 @@ export class CardService {
     return locked.result;
   }
 
+  /** Proteção contra teste de cartão roubado: poucos envios em 24 h, e espaçados. Recusados também contam. */
+  private async assertSubmissionAllowed(barbershopid: string): Promise<void> {
+    // Idades medidas pelo relógio do MySQL, o mesmo que grava created_at. Do envio mais recente para o mais antigo.
+    const recent: any = await db.query(
+      `SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age FROM payment_card
+        WHERE barbershopid = ? AND created_at > NOW() - INTERVAL 1 DAY ORDER BY created_at DESC`,
+      [barbershopid]
+    );
+    const max = maxCardSubmissionsPerDay();
+    if (recent.length >= max) {
+      // Libera quando o envio que ocupa a última vaga completar 24 h.
+      const wait = 24 * 3600 - Number(recent[max - 1].age);
+      throw new BillingError(429, "TOO_MANY_CARD_ATTEMPTS", `Limite de envios de cartão em 24 horas atingido. Tente novamente em ${waitText(wait)}.`);
+    }
+    if (recent.length > 0) {
+      const wait = cardMinIntervalMinutes() * 60 - Number(recent[0].age);
+      if (wait > 0) {
+        throw new BillingError(429, "TOO_MANY_CARD_ATTEMPTS", `Aguarde ${waitText(wait)} para enviar um cartão novamente.`);
+      }
+    }
+  }
+
   private async saveLocked(input: SaveCardInput, data: ValidCard): Promise<PaymentCard> {
     const sub = await getOrCreateSubscription(input.barbershopid);
     if (sub.getStatus() === SubscriptionStatus.COMPED) {
       throw new BillingError(409, "COMPED_ACCOUNT", "Conta cortesia não precisa de dados de pagamento.");
     }
 
-    const recent: any = await db.query(
-      `SELECT COUNT(*) AS total FROM payment_card WHERE barbershopid = ? AND created_at >= NOW() - INTERVAL 1 DAY`,
-      [input.barbershopid]
-    );
-    if (Number(recent[0].total) >= maxCardSubmissionsPerDay()) {
-      throw new BillingError(429, "TOO_MANY_CARD_ATTEMPTS", "Muitas tentativas de cadastro de cartão. Tente novamente amanhã.");
-    }
+    await this.assertSubmissionAllowed(input.barbershopid);
 
     let customerId: string;
     try {

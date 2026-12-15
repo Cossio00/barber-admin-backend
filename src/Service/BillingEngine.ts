@@ -43,7 +43,7 @@ export type ChargeOptions = {
 type InvoiceContext = { invoice: Invoice; subscriptionid: string; barbershopid: string; customerId: string | null };
 
 const DEFAULT_REFUSAL_MESSAGE = "Pagamento não autorizado. Verifique os dados do cartão ou use outro cartão.";
-const PENDING_MESSAGE = "Pagamento em análise. Avisaremos assim que for confirmado.";
+const PENDING_MESSAGE = "Pagamento em análise. Você receberá a confirmação por e-mail: confira seu e-mail.";
 const ERROR_MESSAGE = "Não foi possível processar o pagamento agora. Tente novamente em instantes.";
 const PAID_STATUSES = new Set(["CONFIRMED", "RECEIVED", "RECEIVED_IN_CASH"]);
 

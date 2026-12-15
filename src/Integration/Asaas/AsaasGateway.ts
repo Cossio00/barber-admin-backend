@@ -70,7 +70,8 @@ export class AsaasGateway implements PaymentGateway {
 
   /**
    * Decisão de negócio: o Asaas avisa o cliente só por e-mail (SMS, WhatsApp e ligação têm custo).
-   * Mantém o `enabled` de cada evento como o Asaas definiu e mexe apenas nos canais do cliente.
+   * Mantém o `enabled` de cada evento como o Asaas definiu, menos o de pagamento recebido, que fica sempre ligado:
+   * a tela promete a confirmação por e-mail (decisão D23).
    */
   async keepOnlyEmailNotifications(customerId: string): Promise<void> {
     const notifications = await this.listCustomerNotifications(customerId);
@@ -78,7 +79,7 @@ export class AsaasGateway implements PaymentGateway {
 
     const updates: NotificationUpdate[] = notifications.map((n) => ({
       id: n.id,
-      enabled: n.enabled,
+      enabled: n.event === 'PAYMENT_RECEIVED' ? true : n.enabled,
       emailEnabledForCustomer: true,
       smsEnabledForCustomer: false,
       whatsappEnabledForCustomer: false,

@@ -58,7 +58,8 @@ describe('motor de cobrança e remessas', () => {
     sim.reset();
     delete process.env.ASAAS_TIMEOUT_MS;
     delete process.env.ASAAS_CHARGE_TIMEOUT_MS;
-    delete process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY;
+    process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY = '5';
+    process.env.BILLING_CARD_MIN_INTERVAL_MINUTES = '0';
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
   afterEach(() => jest.restoreAllMocks());
@@ -108,6 +109,28 @@ describe('motor de cobrança e remessas', () => {
         { status: 'ACTIVE', last4: '8275', error_code: null, asaas_card_token: expect.stringMatching(/^tok_/) },
         { status: 'REJECTED', last4: number.slice(-4), error_code: 'invalid_action', asaas_card_token: null },
       ]);
+    });
+
+    it('D27-c: sem variáveis no .env valem 2 envios em 24 h, com 1 h entre eles', async () => {
+      delete process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY;
+      delete process.env.BILLING_CARD_MIN_INTERVAL_MINUTES;
+      const owner = await registerOwner('be-d27c');
+      const age = (minutes: number) =>
+        db.query(`UPDATE payment_card SET created_at = created_at - INTERVAL ? MINUTE WHERE barbershopid = ?`, [minutes, owner.barbershopid]);
+      const blocked = (message: RegExp) =>
+        expect(cards.saveCard(cardInput(owner))).rejects.toMatchObject({ httpStatus: 429, code: 'TOO_MANY_CARD_ATTEMPTS', message: expect.stringMatching(message) });
+
+      await cards.saveCard(cardInput(owner));
+      await blocked(/^Aguarde (1 h|60 min) para enviar/);
+      await age(50);
+      await blocked(/^Aguarde (9|10) min para enviar/);
+      await age(11);
+      await cards.saveCard(cardInput(owner)); // 2º, 1 h depois
+
+      await age(61);
+      await blocked(/^Limite de envios de cartão em 24 horas atingido\. Tente novamente em 2[12] h\.$/);
+      await age(22 * 60); // o 1º saiu da janela de 24 h
+      await cards.saveCard(cardInput(owner));
     });
 
     it('CT04: limite diário de envios (conta os recusados) -> 429 sem chamar o Asaas', async () => {

@@ -1,18 +1,19 @@
-import { randomUUID } from "crypto";
 import db from "../dbConfig/db";
 import { BillingEngine, billingEngine } from "../Service/BillingEngine";
 import { BillingError } from "../Service/BillingError";
 import {
   invalidateSubscriptionCache, markCanceled, markExpired, markPastDue, suspend,
 } from "../Service/SubscriptionService";
+import { insertRenewalInvoice, renewalPeriodStart } from "../Service/RenewalInvoice";
 import { WebhookService, webhookService } from "../Service/WebhookService";
-import { addDaysToDate, anchorDayOf, billingDate, BillingCycleType, computeBillingPeriod, toBillingDateTime } from "../Utils/BillingDates";
+import { addDaysToDate, billingDate, BillingCycleType, toBillingDateTime } from "../Utils/BillingDates";
 import { AttemptOrigin, AttemptResult, InvoiceCancelReason } from "../Utils/InvoiceStatus";
 import { firstAttemptAt, nextAttemptAfterRefusal, retryScheduleFromEnv, suspendedCancelDays } from "../Utils/RetrySchedule";
 
 /**
- * Agendador de cobranças (card 10). Roda uma vez por dia (node-cron no app.ts) e pode ser executado à mão
- * (`npm run billing:job`). Etapas, nesta ordem:
+ * Rotinas de cobrança (card 10), agendadas em Jobs/scheduler.ts ou executadas à mão (`npm run billing:job`).
+ * Cada rotina é uma lista de etapas (ROUTINES, decisão D27-d): `faturamento` cuida da manutenção e gera as faturas;
+ * `cobranca` só reconcilia e cobra. Sem rotina informada, roda tudo. Etapas, nesta ordem:
  *  1. reprocessar webhooks que falharam;
  *  2. reconciliar remessas sem resposta;
  *  3. expirar trials;
@@ -43,7 +44,25 @@ export type JobSummary = {
   falhas: number;
 };
 
+type StepName =
+  | "reprocessar webhooks" | "reconciliar remessas" | "expirar trials" | "faturas abandonadas"
+  | "efetivar cancelamentos" | "gerar renovações" | "cobrar renovações" | "cancelar suspensões longas";
+
+/** Etapas de cada rotina. Para separar mais horários, basta criar outra rotina aqui e agendá-la no scheduler. */
+export const ROUTINES = {
+  faturamento: [
+    "reprocessar webhooks", "reconciliar remessas", "expirar trials", "faturas abandonadas",
+    "efetivar cancelamentos", "gerar renovações", "cancelar suspensões longas",
+  ],
+  cobranca: ["reconciliar remessas", "cobrar renovações"],
+} as const satisfies Record<string, readonly StepName[]>;
+export type RoutineName = keyof typeof ROUTINES;
+
 export type JobOptions = {
+  /** Rotina a executar; ausente = todas as etapas. */
+  routine?: RoutineName;
+  /** Quanto esperar se outra execução estiver em andamento (padrão 0: ignora esta). */
+  waitSeconds?: number;
   now?: Date;
   engine?: BillingEngine;
   webhooks?: WebhookService;
@@ -67,7 +86,7 @@ const emptySummary = (): JobSummary => ({
 
 export async function runBillingJob(options: JobOptions = {}): Promise<JobResult> {
   // Uma execução por vez, mesmo com mais de uma instância do servidor.
-  const locked = await db.withLock("billing_job", 0, () => new BillingJob(options).run());
+  const locked = await db.withLock("billing_job", options.waitSeconds ?? 0, () => new BillingJob(options).run());
   if (!locked.acquired) {
     console.warn("[billing-job] já existe uma execução em andamento: esta foi ignorada");
     return { ran: false };
@@ -76,6 +95,7 @@ export async function runBillingJob(options: JobOptions = {}): Promise<JobResult
 }
 
 class BillingJob {
+  private readonly routine?: RoutineName;
   private readonly now: Date;
   private readonly nowStr: string;
   private readonly today: string;
@@ -85,6 +105,7 @@ class BillingJob {
   private readonly summary = emptySummary();
 
   constructor(options: JobOptions) {
+    this.routine = options.routine;
     this.now = options.now ?? new Date();
     this.nowStr = toBillingDateTime(this.now);
     this.today = billingDate(this.now);
@@ -93,7 +114,7 @@ class BillingJob {
   }
 
   async run(): Promise<JobSummary> {
-    const steps: Array<[string, () => Promise<void>]> = [
+    const steps: Array<[StepName, () => Promise<void>]> = [
       ["reprocessar webhooks", () => this.reprocessWebhooks()],
       ["reconciliar remessas", () => this.reconcileAttempts()],
       ["expirar trials", () => this.expireTrials()],
@@ -103,7 +124,9 @@ class BillingJob {
       ["cobrar renovações", () => this.chargeRenewals()],
       ["cancelar suspensões longas", () => this.cancelLongSuspensions()],
     ];
+    const selected: readonly StepName[] | null = this.routine ? ROUTINES[this.routine] : null;
     for (const [name, step] of steps) {
+      if (selected && !selected.includes(name)) continue;
       try {
         await step();
       } catch (err: any) {
@@ -111,7 +134,7 @@ class BillingJob {
         console.error(`[billing-job] etapa "${name}" falhou:`, err?.message ?? err);
       }
     }
-    console.info(`[billing-job] ${formatSummary(this.summary)}`);
+    console.info(`[billing-job] ${this.routine ?? "completo"}: ${formatSummary(this.summary)}`);
     return this.summary;
   }
 
@@ -236,24 +259,23 @@ class BillingJob {
     for (const s of subs) {
       const start = addDaysToDate(String(s.current_period_end).slice(0, 10), 1);
       const cycle = (s.pending_cycle ?? s.cycle) as BillingCycleType;
-      const period = computeBillingPeriod(start, cycle, s.billing_anchor_day ?? anchorDayOf(start));
 
       const existing: any = await db.query(
         `SELECT 1 FROM subscription_payment WHERE subscriptionid = ? AND period_start = ? AND status <> 'CANCELED' AND origin <> 'UPGRADE'`,
-        [s.subscriptionid, period.periodStart]
+        [s.subscriptionid, renewalPeriodStart(start, cycle, s.billing_anchor_day)]
       );
       if (existing.length > 0) continue;
 
       try {
-        await db.query(
-          `INSERT INTO subscription_payment
-             (paymentid, subscriptionid, origin, planid, cycle, value, status, due_date, period_start, period_end, next_attempt_at)
-           VALUES (?, ?, 'RENEWAL', ?, ?, ?, 'ISSUED', ?, ?, ?, ?)`,
-          [
-            randomUUID().slice(0, 30), s.subscriptionid, s.pending_planid ?? s.planid, cycle, s.pending_price ?? s.price,
-            start, period.periodStart, period.periodEnd, firstAttemptAt(start, this.schedule),
-          ]
-        );
+        await insertRenewalInvoice(db, {
+          subscriptionid: s.subscriptionid,
+          planid: s.pending_planid ?? s.planid,
+          cycle,
+          value: s.pending_price ?? s.price,
+          dueDate: start,
+          anchorDay: s.billing_anchor_day,
+          nextAttemptAt: firstAttemptAt(start, this.schedule),
+        });
         this.summary.faturas++;
       } catch (err: any) {
         if (err?.code !== "ER_DUP_ENTRY") throw err; // outra fatura em aberto apareceu no meio: pula

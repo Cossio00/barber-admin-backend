@@ -5,6 +5,9 @@ const { source, test } = getTestDbNames();
 process.env.SOURCE_DB_NAME = source;
 process.env.DB_NAME = test;
 process.env.TRIAL_DAYS = '14';
+// Muitos cenários enviam vários cartões seguidos: o limite real (2 por dia, 1 h entre eles) tem testes próprios.
+process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY = '5';
+process.env.BILLING_CARD_MIN_INTERVAL_MINUTES = '0';
 
 // Os testes nunca chamam o Asaas real: por padrão a URL aponta para uma porta fechada.
 // Os testes do gateway sobem um servidor falso e trocam essas variáveis.
