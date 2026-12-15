@@ -9,7 +9,10 @@
     "start": "node dist/app.js",
     "test": "jest --runInBand",
     "asaas:smoke": "ts-node --project tests/tsconfig.json scripts/asaasSmoke.ts",
-    "billing:job": "ts-node src/Jobs/runBillingJob.ts"
+    "billing:job": "ts-node src/Jobs/runBillingJob.ts",
+    "db:migrate": "node src/dbConfig/migrate.mjs",
+    "db:migrate:status": "node src/dbConfig/migrate.mjs status",
+    "db:migrate:baseline": "node src/dbConfig/migrate.mjs baseline"
   },
   "repository": {
     "type": "git",
