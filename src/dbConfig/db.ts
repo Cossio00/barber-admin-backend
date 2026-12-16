@@ -16,10 +16,6 @@ function normalizeDateTime(field: { type: string }, next: () => unknown) {
 
 const pool = createPool({
   ...config.db,
-  ssl: {
-    minVersion: "TLSv1.2",
-    rejectUnauthorized: false,
-  },
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
