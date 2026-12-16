@@ -5,7 +5,7 @@ dotenv.config();
 import express, { json } from 'express';
 import cors from 'cors';
 import routes from './routes';
-import { startBillingScheduler } from './Jobs/scheduler';
+import { startBillingScheduler, startMissedRoutineRecovery } from './Jobs/scheduler';
 import { trustedProxyHops } from './Utils/ClientIp';
 
 const app = express();
@@ -46,6 +46,7 @@ if (require.main === module) {
         console.log(`API running on port: ${port}`)
     })
     startBillingScheduler();
+    startMissedRoutineRecovery();
 }
 
 export default app;

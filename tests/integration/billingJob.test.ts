@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import db from '../../src/dbConfig/db';
 import { AsaasGateway } from '../../src/Integration/Asaas';
 import { formatSummary, JobSummary, ROUTINES, runBillingJob } from '../../src/Jobs/BillingJob';
-import { routineCron, SCHEDULED_ROUTINES, startBillingScheduler } from '../../src/Jobs/scheduler';
+import { routineCron, SCHEDULED_ROUTINES } from '../../src/Jobs/schedule';
+import { startBillingScheduler } from '../../src/Jobs/scheduler';
 import { BillingEngine } from '../../src/Service/BillingEngine';
 import { CardService } from '../../src/Service/CardService';
 import { addDaysToDate, billingDate, computeBillingPeriod, toBillingDateTime } from '../../src/Utils/BillingDates';
@@ -460,12 +461,16 @@ describe('agendador de cobranças', () => {
     const result = await runBillingJob({ now: at() });
     release();
     await holding;
-    expect(result).toEqual({ ran: false });
+    expect(result).toEqual({ ran: false, reason: 'LOCKED' });
   });
 
   it('uma etapa que falha não impede as seguintes', async () => {
     const owner = await activeOwner('job-steps');
-    jest.spyOn(db, 'query').mockRejectedValueOnce(new Error('banco instável')); // 1ª consulta: etapa 1
+    const query = db.query;
+    jest.spyOn(db, 'query').mockImplementation(async (sql, params) => {
+      if (sql.includes('FROM billing_event')) throw new Error('banco instável'); // etapa 1
+      return query(sql, params);
+    });
     const summary = await run();
     expect(summary.falhas).toBe(1);
     expect((await renewal(owner)).status).toBe('PAID');

@@ -1,5 +1,5 @@
-import { createHash, timingSafeEqual } from "crypto";
 import ApiResponse from "../Utils/apiResponse";
+import { tokenMatches } from "../Utils/SecretToken";
 import { webhookService } from "../Service/WebhookService";
 
 /**
@@ -7,14 +7,6 @@ import { webhookService } from "../Service/WebhookService";
  * Responde 200 sempre que o evento foi gravado, mesmo se o processamento falhar (o agendador reprocessa),
  * para o Asaas não pausar a fila. O payload nunca é logado (tem dados pessoais).
  */
-
-/** Comparação em tempo constante. Os hashes têm o mesmo tamanho, então o tamanho do token não vaza. */
-function tokenMatches(received: unknown, expected: string): boolean {
-  if (typeof received !== "string" || !received) return false;
-  const a = createHash("sha256").update(received).digest();
-  const b = createHash("sha256").update(expected).digest();
-  return timingSafeEqual(a, b);
-}
 
 let warnedNotConfigured = false;
 
