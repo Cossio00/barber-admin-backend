@@ -6,6 +6,7 @@ import { getClosures, getClosureDetails, getClosureOverview, createClosure } fro
 import { register, login } from './Controller/Auth';
 import { authenticateToken, isOwner } from './Middleware/auth';
 import { tenantMiddleware } from './Middleware/tenant';
+import { loginLimit, publicBookingLimit, registerLimit } from './Middleware/rateLimit';
 import { subscriptionGuard, subscriptionGuardAllowReadOnly } from './Middleware/subscription';
 import { createBarber, deactivateBarber, listBarbers, reactivateBarber, updateBarber } from './Controller/User';
 import { createException, deleteException, getEffectiveDay, getWeeklySchedule, listExceptions, updateWeeklySchedule } from './Controller/Schedule';
@@ -17,8 +18,8 @@ import { createPublicAppointment, getPublicAvailability, getPublicBarber, getPub
 const router = Router();
 
 // ====================== AUTH (públicas) ======================
-router.post('/register', async (req, res) => await register(req, res));
-router.post('/login', async (req, res) => await login(req, res));
+router.post('/register', registerLimit, async (req, res) => await register(req, res));
+router.post('/login', loginLimit, async (req, res) => await login(req, res));
 
 // ====================== AUTO AGENDAMENTO (públicas) ======================
 
@@ -26,7 +27,7 @@ router.post('/login', async (req, res) => await login(req, res));
 router.get ('/public/:slug',                    async (req, res) => await getPublicBarbershop(req, res));      
 router.get ('/public/:slug/barbers/:barberId',  async (req, res) => await getPublicBarber(req, res));          
 router.get ('/public/:slug/availability',       async (req, res) => await getPublicAvailability(req, res));    
-router.post('/public/:slug/appointments',       async (req, res) => await createPublicAppointment(req, res));
+router.post('/public/:slug/appointments', publicBookingLimit, async (req, res) => await createPublicAppointment(req, res));
 
 // ====================== WEBHOOK DO ASAAS (pública; autenticada pelo header asaas-access-token) ======================
 router.post('/webhooks/asaas', async (req, res) => await asaasWebhook(req, res));

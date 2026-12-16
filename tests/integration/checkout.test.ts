@@ -55,7 +55,8 @@ describe('checkout com cartão', () => {
     process.env.ASAAS_API_KEY = 'chave_de_teste';
     delete process.env.ASAAS_TIMEOUT_MS;
     delete process.env.ASAAS_CHARGE_TIMEOUT_MS;
-    delete process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY;
+    process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY = '5';
+    process.env.BILLING_CARD_MIN_INTERVAL_MINUTES = '0';
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
   afterEach(() => jest.restoreAllMocks());
@@ -257,7 +258,7 @@ describe('checkout com cartão', () => {
     sim.chargeQueue.push('RISK');
     const res = await checkoutWithCard(owner);
     expect(res.status).toBe(202);
-    expect(res.body).toMatchObject({ message: 'Pagamento em análise. Avisaremos assim que for confirmado.', data: { result: 'PENDING_ANALYSIS', status: 'trialing' } });
+    expect(res.body).toMatchObject({ message: 'Pagamento em análise. Você receberá a confirmação por e-mail: confira seu e-mail.', data: { result: 'PENDING_ANALYSIS', status: 'trialing' } });
     expect((await invoices(owner))[0]).toMatchObject({ status: 'ISSUED', asaas_status: 'AWAITING_RISK_ANALYSIS' });
 
     // Trocar de plano agora cancelaria uma fatura que ainda pode ser aprovada.

@@ -1,3 +1,4 @@
+import { clientIp } from "../Utils/ClientIp";
 import ApiResponse from "../Utils/apiResponse";
 import { getSubscriptionDetails, listActivePlans } from "../Service/SubscriptionService";
 import { BillingError } from "../Service/BillingError";
@@ -33,12 +34,6 @@ async function getSubscription(req: any, res: any) {
     console.error("Error fetching subscription:", err);
     return ApiResponse.error(res, "Erro ao buscar a assinatura", "DB_SELECT_FAILED", 500);
   }
-}
-
-/** IP de quem está na tela (sem o prefixo IPv6 de endereços IPv4). Atrás de proxy, depende de `trust proxy`. */
-function clientIp(req: any): string {
-  const ip = String(req.ip || req.socket?.remoteAddress || "");
-  return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
 }
 
 /**

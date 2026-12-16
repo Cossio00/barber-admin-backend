@@ -63,7 +63,7 @@ const UNRESOLVED = [...UNRESOLVED_ATTEMPT_RESULTS];
 
 const MESSAGES = {
   APPROVED: "Pagamento aprovado. Assinatura ativa.",
-  PENDING_ANALYSIS: "Pagamento em análise. Avisaremos assim que for confirmado.",
+  PENDING_ANALYSIS: "Pagamento em análise. Você receberá a confirmação por e-mail: confira seu e-mail.",
   PROCESSING: "Estamos confirmando seu pagamento. Atualize a página em alguns instantes.",
   ERROR: "Não foi possível processar o pagamento agora. Tente novamente em instantes.",
   PENDING_INVOICE: "Já existe um pagamento sendo confirmado. Aguarde alguns instantes e atualize a página.",

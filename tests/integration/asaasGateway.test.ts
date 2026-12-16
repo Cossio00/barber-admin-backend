@@ -91,6 +91,12 @@ describe('AsaasGateway', () => {
     });
   });
 
+  it('D23: o aviso de pagamento recebido fica sempre ligado', async () => {
+    fake.reply((req) => ({ status: 200, body: list(req.method === 'GET' ? [{ id: 'not_3', customer: 'cus_1', event: 'PAYMENT_RECEIVED', enabled: false }] : []) }));
+    await gateway.keepOnlyEmailNotifications('cus_1');
+    expect(fake.requests[1].body).toMatchObject({ notifications: [{ id: 'not_3', enabled: true, emailEnabledForCustomer: true }] });
+  });
+
   it('RF03 (CT02): erro do Asaas chega com status, code e description', async () => {
     // Formato real observado no sandbox: CPF inválido volta como invalid_object.
     fake.reply(() => ({ status: 400, body: { errors: [{ code: 'invalid_object', description: 'O CPF/CNPJ informado é inválido.' }] } }));

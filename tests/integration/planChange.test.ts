@@ -370,24 +370,132 @@ describe('troca de plano, limites e histórico', () => {
     });
   });
 
-  describe('quando não pode trocar', () => {
-    it('CT10: fatura com erro de cobrança (past_due) -> 409; renovação em aberto -> 409', async () => {
-      const owner = await subscribed('pc-ct10');
-      await updateSubscription(owner.barbershopid, `status = 'past_due'`);
-      expect((await change(owner, 'plan_pro')).body.error).toBe('PAYMENT_OVERDUE');
+  describe('com a renovação em aberto (decisão D27-e)', () => {
+    /** Período vencido ontem e renovação de hoje já gerada; com `refused`, a 1ª cobrança foi recusada (past_due). */
+    async function withOpenRenewal(tag: string, opts: { planid?: string; refused?: boolean } = {}) {
+      const owner = await subscribed(tag, opts.planid ?? 'plan_pro');
+      await periodOf(owner, 30, 30);
+      await runBillingJob({ routine: 'faturamento' });
+      if (opts.refused) {
+        sim.chargeQueue.push('REFUSED');
+        await runBillingJob({ routine: 'cobranca' });
+        expect((await sub(owner)).status).toBe('past_due');
+      }
+      return owner;
+    }
+    const renewals = async (owner: Owner) => (await invoices(owner)).filter((i) => i.origin === 'RENEWAL');
+    const open = async (owner: Owner) => {
+      const list = (await renewals(owner)).filter((i) => ['ISSUED', 'FAILED'].includes(i.status));
+      expect(list).toHaveLength(1);
+      return list[0];
+    };
 
-      await updateSubscription(owner.barbershopid, `status = 'active'`);
-      const s = await sub(owner);
-      await db.query(
-        `INSERT INTO subscription_payment (paymentid, subscriptionid, origin, planid, cycle, value, status, due_date, period_start, period_end)
-         VALUES (?, ?, 'RENEWAL', 'plan_basico', 'MONTHLY', 49.90, 'FAILED', ?, ?, ?)`,
-        [randomUUID().slice(0, 30), s.subscriptionid, today(), `${addDaysToDate(today(), 40)} 00:00:00`, `${addDaysToDate(today(), 70)} 23:59:59`]
-      );
-      const res = await change(owner, 'plan_pro');
-      expect(res.status).toBe(409);
-      expect(res.body.error).toBe('CHARGE_IN_PROGRESS');
+    it('downgrade: cancela a fatura e gera outra com o plano novo, sem cobrar na hora; paga, o plano muda', async () => {
+      const owner = await withOpenRenewal('pc-e-down');
+      const old = await open(owner);
+      const calls = chargeCalls();
+
+      const pv = await api().get('/subscription/change-plan-preview').query({ planid: 'plan_basico', cycle: 'MONTHLY' }).set(auth(owner.token));
+      expect(pv.body.data).toMatchObject({ type: 'SCHEDULED', charge_value: 0, effective_at: today(), replaces_invoice: true });
+      expect((await open(owner)).paymentid).toBe(old.paymentid); // a prévia não grava
+
+      const res = await change(owner, 'plan_basico');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ type: 'SCHEDULED', pending_planid: 'plan_basico', planid: 'plan_pro' });
+      expect(res.body.message ?? res.body.data.message).toMatch(/refeita/);
+      expect(chargeCalls()).toBe(calls);
+
+      const before = (await renewals(owner)).find((i) => i.paymentid === old.paymentid);
+      expect(before).toMatchObject({ status: 'CANCELED', cancel_reason: 'PLAN_CHANGED', next_attempt_at: null });
+      const fresh = await open(owner);
+      expect(fresh).toMatchObject({ status: 'ISSUED', planid: 'plan_basico', due_date: old.due_date, period_start: old.period_start, period_end: old.period_end, next_attempt_at: old.next_attempt_at });
+      expect(Number(fresh.value)).toBe(49.9);
+
+      await runBillingJob({ routine: 'cobranca' });
+      expect(chargeCalls()).toBe(calls + 1);
+      expect(await sub(owner)).toMatchObject({ status: 'active', planid: 'plan_basico', pending_planid: null, pending_price: null, current_period_end: old.period_end });
     });
 
+    it('upgrade: não cobra diferença; a renovação sai com o preço do plano maior', async () => {
+      const owner = await withOpenRenewal('pc-e-up', { planid: 'plan_basico' });
+      const calls = chargeCalls();
+      expect((await change(owner, 'plan_pro')).body.data).toMatchObject({ type: 'SCHEDULED', charged_value: null, planid: 'plan_basico' });
+      expect(chargeCalls()).toBe(calls);
+      expect(await upgradeInvoice(owner)).toBeUndefined();
+      expect(Number((await open(owner)).value)).toBe(89.9);
+      await runBillingJob({ routine: 'cobranca' });
+      expect((await sub(owner)).planid).toBe('plan_pro');
+    });
+
+    it('troca de ciclo: a fatura nova cobre 1 ano', async () => {
+      const owner = await withOpenRenewal('pc-e-cycle');
+      expect((await change(owner, 'plan_pro', 'YEARLY')).status).toBe(200);
+      const inv = await open(owner);
+      expect(inv).toMatchObject({ cycle: 'YEARLY', due_date: today() });
+      expect(Number(inv.value)).toBe(899);
+      expect(Number(inv.period_end.slice(0, 4))).toBeGreaterThan(Number(today().slice(0, 4)));
+      await runBillingJob({ routine: 'cobranca' });
+      expect(await sub(owner)).toMatchObject({ cycle: 'YEARLY', pending_cycle: null, current_period_end: inv.period_end });
+    });
+
+    it('desfazer: a fatura volta ao plano atual, com o preço congelado', async () => {
+      const owner = await withOpenRenewal('pc-e-undo');
+      await updateSubscription(owner.barbershopid, `price = 79.90`);
+      await change(owner, 'plan_basico');
+      expect((await change(owner, 'plan_pro')).body.data).toMatchObject({ type: 'REVERTED', pending_planid: null });
+      const inv = await open(owner);
+      expect(inv.planid).toBe('plan_pro');
+      expect(Number(inv.value)).toBe(79.9);
+      expect((await change(owner, 'plan_pro')).body.error).toBe('SAME_PLAN');
+    });
+
+    it('em atraso (past_due): troca, mantém o calendário de tentativas e continua em atraso até pagar', async () => {
+      const owner = await withOpenRenewal('pc-e-due', { refused: true });
+      const old = await open(owner);
+      expect(old.next_attempt_at).toBe(`${addDaysToDate(today(), 1)} 00:00:00`);
+      expect((await change(owner, 'plan_basico')).status).toBe(200);
+      expect(await open(owner)).toMatchObject({ planid: 'plan_basico', due_date: old.due_date, next_attempt_at: old.next_attempt_at });
+      expect((await sub(owner)).status).toBe('past_due');
+
+      const put = await api().put('/billing/payment-method').set(auth(owner.token)).send(cardBody); // cobra a fatura nova na hora
+      expect(put.body.data.charge).toMatchObject({ result: 'APPROVED' });
+      expect(await sub(owner)).toMatchObject({ status: 'active', planid: 'plan_basico' });
+    });
+
+    it('em atraso: trocar várias vezes não ganha prazo; o último dia do calendário suspende', async () => {
+      const owner = await withOpenRenewal('pc-e-abuse', { refused: true });
+      await change(owner, 'plan_basico');
+      await change(owner, 'plan_premium');
+      sim.chargeQueue.push('REFUSED');
+      await runBillingJob({ routine: 'cobranca', now: new Date(Date.now() + 6 * 24 * 3600_000) });
+      expect((await sub(owner)).status).toBe('suspended');
+      expect((await change(owner, 'plan_basico')).body.error).toBe('PAYMENT_OVERDUE');
+    });
+
+    it('profissionais demais para o plano menor -> 409 e a fatura não muda', async () => {
+      const owner = await withOpenRenewal('pc-e-fit');
+      await addBarbers(owner, 3);
+      const old = await open(owner);
+      expect((await change(owner, 'plan_basico')).body.error).toBe('PLAN_TOO_SMALL');
+      expect((await open(owner)).paymentid).toBe(old.paymentid);
+      expect((await sub(owner)).pending_planid).toBeNull();
+    });
+
+    it('cobrança sem resposta ou em curso -> 409 e nada muda', async () => {
+      const owner = await withOpenRenewal('pc-e-busy');
+      const old = await open(owner);
+      const busy = await db.withLock(`charge:${old.paymentid}`, 0, () => change(owner, 'plan_basico'));
+      expect(busy.acquired && busy.result.body.error).toBe('CHARGE_IN_PROGRESS');
+      expect((await sub(owner)).pending_planid).toBeNull();
+
+      sim.chargeQueue.push('RISK');
+      await runBillingJob({ routine: 'cobranca' });
+      expect((await change(owner, 'plan_basico')).body.error).toBe('CHARGE_IN_PROGRESS');
+      expect((await open(owner)).paymentid).toBe(old.paymentid);
+    });
+  });
+
+  describe('quando não pode trocar', () => {
     it('período acabou e a renovação ainda não saiu -> 409', async () => {
       const owner = await subscribed('pc-due');
       await periodOf(owner, 30, 30);
@@ -463,7 +571,7 @@ describe('troca de plano, limites e histórico', () => {
       expect(res.status).toBe(200);
       expect(res.body.data).toEqual({
         type: 'UPGRADE', planid: 'plan_pro', plan_name: 'Pro', cycle: 'MONTHLY', price: 89.9, charge_value: 26.67,
-        effective_at: today(), card: { brand: expect.any(String), last4: APPROVED_CARD.slice(-4) },
+        effective_at: today(), card: { brand: expect.any(String), last4: APPROVED_CARD.slice(-4) }, replaces_invoice: false,
         message: 'Cobraremos R$ 26,67 agora, proporcional aos dias que faltam no período. O plano muda para Pro assim que o pagamento for aprovado.',
       });
       expect(await snapshot(owner)).toEqual(before);
@@ -526,7 +634,7 @@ describe('troca de plano, limites e histórico', () => {
   });
 
   describe('histórico de faturas', () => {
-    it('CT12: faturas das mais recentes para as mais antigas, com as remessas em ordem e sem ids do Asaas', async () => {
+    it('CT12: faturas das mais recentes para as mais antigas, sem tentativas de cobrança (D27-i) e sem ids do Asaas', async () => {
       const owner = await subscribed('pc-ct12');
       await periodOf(owner, 30, 30);
       sim.chargeQueue.push('REFUSED');
@@ -542,18 +650,11 @@ describe('troca de plano, limites e histórico', () => {
         due_date: today(), next_attempt_at: null,
       });
       expect(renewal.receipt_url).toMatch(/^https:\/\//);
-      expect(renewal.attempts.map((a: any) => [a.attempt_number, a.origin, a.result])).toEqual([
-        [1, 'SCHEDULED', 'REFUSED'],
-        [2, 'CARD_UPDATE', 'APPROVED'],
-      ]);
-      expect(renewal.attempts[0]).toMatchObject({ card_brand: 'MASTERCARD', card_last4: '8275' });
-      expect(renewal.attempts[0].message).toBeTruthy();
-      expect(renewal.attempts[1].message).toBeNull();
-      expect(checkout).toMatchObject({ origin: 'CHECKOUT', status: 'PAID', attempts: [{ attempt_number: 1, origin: 'CHECKOUT', result: 'APPROVED' }] });
+      expect(checkout).toMatchObject({ origin: 'CHECKOUT', status: 'PAID' });
 
       const json = JSON.stringify(res.body);
       for (const i of await invoices(owner)) expect(json).not.toContain(i.asaas_payment_id);
-      for (const key of ['asaas_', 'token', 'payload', 'cardid', 'subscriptionid', 'error_code', 'http_status']) expect(json).not.toContain(`"${key}`);
+      for (const key of ['attempts', 'asaas_', 'token', 'payload', 'cardid', 'subscriptionid', 'error_code', 'http_status']) expect(json).not.toContain(`"${key}`);
     });
 
     it('barbearia sem faturas -> lista vazia', async () => {

@@ -25,6 +25,7 @@ export const InvoiceCancelReason = {
   CHARGEBACK: "CHARGEBACK",
   SUBSCRIPTION_CANCELED: "SUBSCRIPTION_CANCELED",
   UPGRADE_FAILED: "UPGRADE_FAILED", // cobrança do upgrade recusada ou não processada: o upgrade não acontece
+  PLAN_CHANGED: "PLAN_CHANGED", // renovação em aberto trocada por outra, com o plano novo (decisão D27-e)
 } as const;
 export type InvoiceCancelReasonType = (typeof InvoiceCancelReason)[keyof typeof InvoiceCancelReason];
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import db from "../dbConfig/db";
+import db, { TransactionClient } from "../dbConfig/db";
 import { paymentGateway, PaymentGateway } from "../Integration/Asaas";
 import { Invoice } from "../Model/Invoice";
 import { Plan } from "../Model/Plan";
@@ -11,6 +11,7 @@ import { BillingEngine, billingEngine } from "./BillingEngine";
 import { BillingError } from "./BillingError";
 import { CardService } from "./CardService";
 import { PaymentRefusedError } from "./CheckoutService";
+import { insertRenewalInvoice } from "./RenewalInvoice";
 import { countActiveProfessionals, getOrCreateSubscription, getPlanLimits, invalidateSubscriptionCache } from "./SubscriptionService";
 
 /**
@@ -22,6 +23,9 @@ import { countActiveProfessionals, getOrCreateSubscription, getPlanLimits, inval
  * - **Downgrade** (plano abaixo, mesmo ciclo) e **troca de ciclo**: agendados para a próxima fatura
  *   (`pending_planid`, `pending_cycle`, `pending_price`). O plano muda quando ela é paga.
  * - **Voltar ao plano e ciclo atuais** com troca agendada: desfaz a troca; o preço congelado continua.
+ * - **Renovação em aberto** (período acabou e a fatura já foi gerada, inclusive com a cobrança recusada/`past_due`):
+ *   a fatura é cancelada (`PLAN_CHANGED`) e refeita com o plano escolhido, com o mesmo vencimento e o mesmo
+ *   calendário de tentativas (decisão D27-e). Nada é cobrado na hora, nem no upgrade: o plano muda quando ela é paga.
  */
 
 export type ChangeType = "UPGRADE" | "SCHEDULED" | "REVERTED";
@@ -57,17 +61,21 @@ export type ChangePreview = {
   effective_at: string | null;
   /** Upgrade com cobrança: cartão que será cobrado. */
   card: { brand: string | null; last4: string | null } | null;
+  /** Renovação em aberto refeita com o plano escolhido (D27-e). */
+  replaces_invoice: boolean;
   message: string;
 };
 
 type Decision =
-  | { type: "REVERTED"; current: Plan }
+  | { type: "REVERTED"; current: Plan; renewalDue: string | null }
   | { type: "UPGRADE"; targetPrice: number; diff: number }
-  | { type: "SCHEDULED"; targetPrice: number; pendingPlanid: string | null; pendingCycle: BillingCycleType | null; effective: string; label: string };
+  | { type: "SCHEDULED"; targetPrice: number; pendingPlanid: string | null; pendingCycle: BillingCycleType | null; effective: string; label: string; renewalDue: string | null };
 
 const CYCLES: BillingCycleType[] = ["MONTHLY", "YEARLY"];
 /** Valor mínimo de uma cobrança no Asaas (R$ 5,00). Diferença menor: upgrade sem cobrança. */
 export const MIN_CHARGE_VALUE = 5;
+/** 1 se a fatura `p` tem tentativa ainda sem resposta definitiva (não pode ser cancelada). */
+const HAS_UNRESOLVED_ATTEMPT = `EXISTS (SELECT 1 FROM billing_attempt a WHERE a.paymentid = p.paymentid AND a.result IN ('PROCESSING', 'PENDING_ANALYSIS', 'TIMEOUT'))`;
 
 /** "R$ 1.234,56" (sem o espaço não separável do Intl, para a mensagem ser estável). */
 const brl = (v: number) => {
@@ -125,12 +133,23 @@ export class PlanChangeService {
     await this.assertCanChange(sub, now);
     const decision = await this.decide(sub, plan, cycle, now);
 
-    const base = { planid: plan.getPlanId(), plan_name: plan.getName(), cycle, price: priceOf(plan, cycle), card: null };
+    const base = { planid: plan.getPlanId(), plan_name: plan.getName(), cycle, price: priceOf(plan, cycle), card: null, replaces_invoice: decision.type !== "UPGRADE" && decision.renewalDue !== null };
     switch (decision.type) {
       case "REVERTED":
-        return { ...base, type: "REVERTED", charge_value: 0, effective_at: null, message: `A troca agendada será cancelada e você continua no plano ${decision.current.getName()}.` };
+        return {
+          ...base, type: "REVERTED", charge_value: 0, effective_at: null,
+          message: decision.renewalDue
+            ? `A troca será cancelada e a fatura de ${br(decision.renewalDue)} será refeita para o plano ${decision.current.getName()}, no valor de ${brl(Number(sub.getPrice() ?? 0))}.`
+            : `A troca agendada será cancelada e você continua no plano ${decision.current.getName()}.`,
+        };
       case "SCHEDULED": {
         assertFits(plan, await countActiveProfessionals(input.barbershopid));
+        if (decision.renewalDue) {
+          return {
+            ...base, type: "SCHEDULED", charge_value: 0, effective_at: decision.effective,
+            message: `A fatura de ${br(decision.renewalDue)} será refeita para o plano ${decision.label}, no valor de ${brl(decision.targetPrice)}. O plano muda quando ela for paga.`,
+          };
+        }
         return { ...base, type: "SCHEDULED", charge_value: 0, effective_at: decision.effective, message: `Plano alterado para ${decision.label} a partir de ${br(decision.effective)}.` };
       }
       case "UPGRADE": {
@@ -161,13 +180,19 @@ export class PlanChangeService {
 
     switch (decision.type) {
       case "REVERTED":
-        await this.writePending(sub, null, null, null);
+        await this.applyPending(sub, null, null, null, undefined, decision.renewalDue);
+        if (decision.renewalDue) {
+          return this.result(input.barbershopid, "REVERTED", null, null, `Troca cancelada. A fatura de ${br(decision.renewalDue)} foi refeita para o plano ${decision.current.getName()}, no valor de ${brl(Number(sub.getPrice() ?? 0))}.`);
+        }
         return this.result(input.barbershopid, "REVERTED", null, null, `Troca cancelada. Você continua no plano ${decision.current.getName()}.`);
       case "UPGRADE":
         return this.upgrade(input, sub, target, decision.targetPrice, decision.diff);
       case "SCHEDULED":
         // Agendada: downgrade e/ou troca de ciclo. O limite vale já (decisão de 13/12/2026), então checa agora.
-        await this.writePending(sub, decision.pendingPlanid, decision.pendingCycle, decision.targetPrice, target);
+        await this.applyPending(sub, decision.pendingPlanid, decision.pendingCycle, decision.targetPrice, target, decision.renewalDue);
+        if (decision.renewalDue) {
+          return this.result(input.barbershopid, "SCHEDULED", null, null, `A fatura de ${br(decision.renewalDue)} foi refeita para o plano ${decision.label}, no valor de ${brl(decision.targetPrice)}. O plano muda quando ela for paga.`);
+        }
         return this.result(input.barbershopid, "SCHEDULED", null, null, `Plano alterado para ${decision.label} a partir de ${br(decision.effective)}.`);
     }
   }
@@ -175,13 +200,15 @@ export class PlanChangeService {
   /** Que tipo de troca é: desfazer a agendada, upgrade (com a diferença proporcional) ou agendada. Não grava nada. */
   private async decide(sub: Subscription, target: Plan, cycle: BillingCycleType, now: string): Promise<Decision> {
     const current = await this.loadPlan(sub.getPlanId());
+    const renewalDue = await this.openRenewalDue(sub);
     if (target.getPlanId() === sub.getPlanId() && cycle === sub.getCycle()) {
       if (!sub.hasPendingChange()) throw new BillingError(409, "SAME_PLAN", "Este já é o seu plano atual.");
-      return { type: "REVERTED", current };
+      return { type: "REVERTED", current, renewalDue };
     }
 
     const targetPrice = priceOf(target, cycle);
-    if (cycle === sub.getCycle() && Number(target.getSortOrder()) > Number(current.getSortOrder())) {
+    // Com a renovação em aberto, o período acabou: não há dias restantes a cobrar, a fatura aberta é refeita.
+    if (!renewalDue && cycle === sub.getCycle() && Number(target.getSortOrder()) > Number(current.getSortOrder())) {
       return { type: "UPGRADE", targetPrice, diff: await this.proratedDifference(sub, targetPrice, now) };
     }
 
@@ -193,6 +220,7 @@ export class PlanChangeService {
       pendingCycle: cycleChanged ? cycle : null,
       effective: addDaysToDate(sub.getCurrentPeriodEnd()!.slice(0, 10), 1),
       label: cycleChanged ? `${target.getName()} ${cycle === "YEARLY" ? "anual" : "mensal"}` : target.getName(),
+      renewalDue,
     };
   }
 
@@ -201,37 +229,92 @@ export class PlanChangeService {
     if (status === SubscriptionStatus.COMPED) {
       throw new BillingError(409, "COMPED_ACCOUNT", "Conta cortesia não tem troca de plano.");
     }
-    if (status === SubscriptionStatus.PAST_DUE || status === SubscriptionStatus.SUSPENDED) {
+    if (status === SubscriptionStatus.SUSPENDED) {
       throw new BillingError(409, "PAYMENT_OVERDUE", "Regularize o pagamento antes de trocar de plano.");
     }
-    if (status !== SubscriptionStatus.ACTIVE) {
+    if (status !== SubscriptionStatus.ACTIVE && status !== SubscriptionStatus.PAST_DUE) {
       throw new BillingError(409, "USE_CHECKOUT", "Você ainda não tem uma assinatura ativa. Escolha o plano ao assinar.");
     }
     if (Number(sub.getCancelAtPeriodEnd()) === 1) {
       throw new BillingError(409, "CANCEL_SCHEDULED", "Reative a assinatura antes de trocar de plano.");
     }
     const open: any = await db.query(
-      `SELECT 1 FROM subscription_payment WHERE subscriptionid = ? AND status IN ('ISSUED', 'FAILED') LIMIT 1`,
+      `SELECT p.origin, ${HAS_UNRESOLVED_ATTEMPT} AS unresolved
+         FROM subscription_payment p WHERE p.subscriptionid = ? AND p.status IN ('ISSUED', 'FAILED')`,
       [sub.getSubscriptionId()]
     );
-    // Período acabou e a renovação ainda não saiu (o job roda uma vez por dia): mesma situação de fatura em cobrança.
-    if (open.length > 0 || !sub.getCurrentPeriodEnd() || sub.getCurrentPeriodEnd()! < now) {
-      throw new BillingError(409, "CHARGE_IN_PROGRESS", "Aguarde a cobrança em andamento antes de trocar de plano.");
-    }
+    const periodEnded = !sub.getCurrentPeriodEnd() || sub.getCurrentPeriodEnd()! < now;
+    // Renovação em aberto e sem cobrança em curso: pode ser refeita com outro plano (D27-e). Espera quem tem
+    // upgrade sendo cobrado, tentativa sem resposta, ou período acabado com a renovação ainda por gerar.
+    const renewalReplaceable = open.length === 1 && open[0].origin === InvoiceOrigin.RENEWAL && Number(open[0].unresolved) === 0;
+    if ((open.length > 0 || periodEnded) && !renewalReplaceable) throw chargeInProgress();
+  }
+
+  /** Vencimento da renovação em aberto, ou null. */
+  private async openRenewalDue(sub: Subscription): Promise<string | null> {
+    const rows: any = await db.query(
+      `SELECT due_date FROM subscription_payment WHERE subscriptionid = ? AND origin = 'RENEWAL' AND status IN ('ISSUED', 'FAILED') LIMIT 1`,
+      [sub.getSubscriptionId()]
+    );
+    return rows.length > 0 ? String(rows[0].due_date).slice(0, 10) : null;
   }
 
   /**
    * Grava a troca agendada (ou a desfaz, com tudo null) numa transação que trava a assinatura: o cadastro de
    * barbeiros concorrente fica em fila, e o limite é conferido com a contagem de dentro da transação.
+   * Com `renewalDue`, a renovação em aberto é refeita na mesma transação: ou muda tudo, ou nada.
    */
-  private async writePending(sub: Subscription, planid: string | null, cycle: BillingCycleType | null, price: number | null, target?: Plan): Promise<void> {
-    await db.transaction(async (tx) => {
+  private async applyPending(
+    sub: Subscription, planid: string | null, cycle: BillingCycleType | null, price: number | null,
+    target: Plan | undefined, renewalDue: string | null
+  ): Promise<void> {
+    const write = (replace?: string) => db.transaction(async (tx) => {
       const { active } = await getPlanLimits(tx, sub.getBarbershopId());
       if (target) assertFits(target, active);
       await tx.query(
         `UPDATE subscription SET pending_planid = ?, pending_cycle = ?, pending_price = ? WHERE subscriptionid = ?`,
         [planid, cycle, planid || cycle ? price : null, sub.getSubscriptionId()]
       );
+      if (replace) {
+        await this.replaceRenewal(tx, sub, replace, {
+          planid: planid ?? sub.getPlanId(),
+          cycle: cycle ?? (sub.getCycle() as BillingCycleType),
+          value: Number(planid || cycle ? price : sub.getPrice()),
+        });
+      }
+    });
+    if (!renewalDue) return write();
+
+    const rows: any = await db.query(
+      `SELECT paymentid FROM subscription_payment WHERE subscriptionid = ? AND origin = 'RENEWAL' AND status IN ('ISSUED', 'FAILED') LIMIT 1`,
+      [sub.getSubscriptionId()]
+    );
+    if (rows.length === 0) throw chargeInProgress(); // paga ou cancelada entre a decisão e a gravação
+    // Mesma trava do motor: a fatura antiga não pode ser cobrada enquanto é trocada.
+    const locked = await db.withLock(`charge:${rows[0].paymentid}`, 0, () => write(rows[0].paymentid));
+    if (!locked.acquired) throw chargeInProgress();
+  }
+
+  /** Cancela a renovação em aberto e emite outra no lugar, com o mesmo vencimento e a mesma próxima tentativa. */
+  private async replaceRenewal(
+    tx: TransactionClient, sub: Subscription, paymentid: string, next: { planid: string; cycle: BillingCycleType; value: number }
+  ): Promise<void> {
+    const rows: any = await tx.query(
+      `SELECT p.due_date, p.next_attempt_at, ${HAS_UNRESOLVED_ATTEMPT} AS unresolved
+         FROM subscription_payment p WHERE p.paymentid = ? AND p.status IN ('ISSUED', 'FAILED') FOR UPDATE`,
+      [paymentid]
+    );
+    if (rows.length === 0 || Number(rows[0].unresolved) === 1) throw chargeInProgress();
+    await tx.query(
+      `UPDATE subscription_payment SET status = 'CANCELED', cancel_reason = ?, canceled_at = ?, next_attempt_at = NULL WHERE paymentid = ?`,
+      [InvoiceCancelReason.PLAN_CHANGED, nowBillingDateTime(), paymentid]
+    );
+    await insertRenewalInvoice(tx, {
+      subscriptionid: sub.getSubscriptionId(),
+      ...next,
+      dueDate: String(rows[0].due_date).slice(0, 10),
+      anchorDay: sub.getBillingAnchorDay(),
+      nextAttemptAt: rows[0].next_attempt_at ?? `${billingDate()} 00:00:00`,
     });
   }
 
@@ -360,6 +443,10 @@ export class PlanChangeService {
 
 function priceOf(plan: Plan, cycle: BillingCycleType): number {
   return Number(cycle === "YEARLY" ? plan.getPriceYearly() : plan.getPriceMonthly());
+}
+
+function chargeInProgress(): BillingError {
+  return new BillingError(409, "CHARGE_IN_PROGRESS", "Aguarde a cobrança em andamento antes de trocar de plano.");
 }
 
 function noCardForUpgrade(): BillingError {

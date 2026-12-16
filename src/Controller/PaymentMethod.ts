@@ -1,12 +1,7 @@
 import ApiResponse from "../Utils/apiResponse";
 import { BillingError } from "../Service/BillingError";
 import { paymentMethodService } from "../Service/PaymentMethodService";
-
-/** IP de quem está na tela (sem o prefixo IPv6 de endereços IPv4). */
-function clientIp(req: any): string {
-  const ip = String(req.ip || req.socket?.remoteAddress || "");
-  return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
-}
+import { clientIp } from "../Utils/ClientIp";
 
 /** GET /billing/payment-method (card 11): dados de pagamento atuais, sem token. */
 async function getPaymentMethod(req: any, res: any) {

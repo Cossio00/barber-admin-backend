@@ -53,7 +53,8 @@ describe('dados de pagamento', () => {
   beforeEach(() => {
     sim.reset();
     process.env.ASAAS_API_KEY = 'chave_de_teste';
-    delete process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY;
+    process.env.BILLING_MAX_CARD_SUBMISSIONS_PER_DAY = '5';
+    process.env.BILLING_CARD_MIN_INTERVAL_MINUTES = '0';
     for (const m of ['warn', 'info'] as const) jest.spyOn(console, m).mockImplementation(() => undefined);
   });
   afterEach(() => jest.restoreAllMocks());

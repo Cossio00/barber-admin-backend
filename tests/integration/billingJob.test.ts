@@ -1,8 +1,8 @@
 import { randomUUID } from 'crypto';
 import db from '../../src/dbConfig/db';
 import { AsaasGateway } from '../../src/Integration/Asaas';
-import { formatSummary, JobSummary, runBillingJob } from '../../src/Jobs/BillingJob';
-import { billingJobCron, startBillingScheduler } from '../../src/Jobs/scheduler';
+import { formatSummary, JobSummary, ROUTINES, runBillingJob } from '../../src/Jobs/BillingJob';
+import { routineCron, SCHEDULED_ROUTINES, startBillingScheduler } from '../../src/Jobs/scheduler';
 import { BillingEngine } from '../../src/Service/BillingEngine';
 import { CardService } from '../../src/Service/CardService';
 import { addDaysToDate, billingDate, computeBillingPeriod, toBillingDateTime } from '../../src/Utils/BillingDates';
@@ -289,6 +289,15 @@ describe('agendador de cobranças', () => {
     expect((await api().get('/subscription').set(auth(owner.token))).body.data.status).toBe('expired'); // cache invalidado
   });
 
+  it('D27-m: quem se arrependeu no trial termina canceled, com a data do pedido', async () => {
+    const owner = await registerOwner('job-d27m');
+    await updateSubscription(owner.barbershopid, `trial_ends_at = '${addDaysToDate(today(), -1)} 23:59:59', canceled_at = '2026-12-01 10:00:00'`);
+    expect((await run()).expirados).toBeGreaterThanOrEqual(1);
+    expect(await sub(owner)).toMatchObject({ status: 'canceled', canceled_at: '2026-12-01 10:00:00' });
+    const data = (await api().get('/subscription').set(auth(owner.token))).body.data;
+    expect(data).toMatchObject({ status: 'canceled', access: 'read_only' });
+  });
+
   it('trial vencido com pagamento em análise -> expira, mas a fatura fica em aberto (pode ser aprovada)', async () => {
     const owner = await registerOwner('job-ct08b');
     sim.chargeQueue.push('RISK');
@@ -465,25 +474,58 @@ describe('agendador de cobranças', () => {
   it('resumo no log (RF06)', async () => {
     const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
     await run();
-    expect(JSON.stringify(info.mock.calls)).toMatch(/\[billing-job\] reprocessados=\d+ reconciliadas=\d+ .*faturas=\d+ remessas=\d+/);
+    expect(JSON.stringify(info.mock.calls)).toMatch(/\[billing-job\] completo: reprocessados=\d+ reconciliadas=\d+ .*faturas=\d+ remessas=\d+/);
     expect(formatSummary({ faturas: 1 } as any)).toBe('faturas=1');
   });
 
   /* ----------------------------- Agendamento ----------------------------- */
 
-  it('agenda com o cron do .env; desligável; cron inválido usa o padrão', () => {
+  it('agenda as duas rotinas com o cron do .env; desligável; cron inválido usa o padrão', () => {
     process.env.BILLING_JOB_ENABLED = 'false';
-    expect(startBillingScheduler()).toBeNull();
+    expect(startBillingScheduler()).toEqual([]);
     delete process.env.BILLING_JOB_ENABLED;
 
-    process.env.BILLING_JOB_CRON = 'isso não é cron';
-    expect(billingJobCron()).toBe('0 8 * * *');
-    process.env.BILLING_JOB_CRON = '30 7 * * 1-5';
-    expect(billingJobCron()).toBe('30 7 * * 1-5');
-    const task = startBillingScheduler()!;
-    expect(task).not.toBeNull();
-    task.destroy();
-    delete process.env.BILLING_JOB_CRON;
+    const [invoicing, charging] = SCHEDULED_ROUTINES;
+    expect([invoicing, charging].map((r) => [r.routine, routineCron(r)])).toEqual([['faturamento', '30 0 * * *'], ['cobranca', '0 3 * * *']]);
+    process.env.BILLING_CHARGE_JOB_CRON = 'isso não é cron';
+    expect(routineCron(charging)).toBe('0 3 * * *');
+    process.env.BILLING_CHARGE_JOB_CRON = '30 7 * * 1-5';
+    expect(routineCron(charging)).toBe('30 7 * * 1-5');
+    expect(routineCron(invoicing)).toBe('30 0 * * *');
+    const tasks = startBillingScheduler();
+    expect(tasks).toHaveLength(2);
+    tasks.forEach((t) => t.destroy());
+    delete process.env.BILLING_CHARGE_JOB_CRON;
+  });
+
+  it('D27-d: faturamento gera a fatura sem cobrar; cobrança cobra e não gera', async () => {
+    const owner = await activeOwner('job-routines');
+    await run(0, { routine: 'cobranca' });
+    expect(await renewal(owner)).toBeUndefined();
+
+    await run(0, { routine: 'faturamento' });
+    const issued = await renewal(owner);
+    expect(issued.status).toBe('ISSUED');
+    expect(await attemptsOf(issued.paymentid)).toHaveLength(0);
+
+    await run(0, { routine: 'cobranca' });
+    expect((await renewal(owner)).status).toBe('PAID');
+  });
+
+  it('D27-d: juntas, as duas rotinas cobrem todas as etapas', () => {
+    expect(new Set([...ROUTINES.faturamento, ...ROUTINES.cobranca]).size).toBe(8);
+  });
+
+  it('D27-d: a cobrança espera o faturamento terminar em vez de perder o dia', async () => {
+    const owner = await activeOwner('job-wait');
+    await run(0, { routine: 'faturamento' });
+    let release!: () => void;
+    const holding = db.withLock('billing_job', 0, () => new Promise<void>((r) => { release = r; }));
+    await new Promise((r) => setTimeout(r, 50));
+    const charging = run(0, { routine: 'cobranca', waitSeconds: 10 });
+    setTimeout(() => release(), 200);
+    await Promise.all([holding, charging]);
+    expect((await renewal(owner)).status).toBe('PAID');
   });
 
   it('CT06: calendário inválido avisa já na subida do agendador', () => {

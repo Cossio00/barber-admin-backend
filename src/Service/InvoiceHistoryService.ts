@@ -1,19 +1,9 @@
 import db from "../dbConfig/db";
 
 /**
- * Histórico de faturas da barbearia (card 13), das mais recentes para as mais antigas (vencimento e início do período), com as remessas de cada
- * uma em ordem. Nunca expõe ids do Asaas, token do cartão nem payloads.
+ * Histórico de faturas da barbearia (card 13), das mais recentes para as mais antigas (vencimento e início do período).
+ * Só a fatura: as tentativas de cobrança e o motivo da recusa não saem daqui (decisão D27-i). Nunca expõe ids do Asaas.
  */
-
-export type AttemptView = {
-  attempt_number: number;
-  origin: string;
-  result: string;
-  card_brand: string | null;
-  card_last4: string | null;
-  message: string | null;
-  requested_at: string;
-};
 
 export type InvoiceView = {
   paymentid: string;
@@ -33,7 +23,6 @@ export type InvoiceView = {
   next_attempt_at: string | null;
   canceled_at: string | null;
   cancel_reason: string | null;
-  attempts: AttemptView[];
 };
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -48,30 +37,6 @@ export async function listInvoices(barbershopid: string): Promise<InvoiceView[]>
       ORDER BY p.due_date DESC, p.period_start DESC, p.created_at DESC, p.paymentid DESC`,
     [barbershopid]
   );
-  if (invoices.length === 0) return [];
-
-  const ids = invoices.map((i: any) => i.paymentid);
-  const attempts: any = await db.query(
-    `SELECT paymentid, attempt_number, origin, result, card_brand, card_last4, error_message, requested_at
-       FROM billing_attempt WHERE paymentid IN (${ids.map(() => "?").join(", ")})
-      ORDER BY paymentid, attempt_number`,
-    ids
-  );
-  const byInvoice = new Map<string, AttemptView[]>();
-  for (const a of attempts) {
-    const list = byInvoice.get(a.paymentid) ?? [];
-    list.push({
-      attempt_number: Number(a.attempt_number),
-      origin: a.origin,
-      result: a.result,
-      card_brand: a.card_brand ?? null,
-      card_last4: a.card_last4 ?? null,
-      message: a.error_message ?? null,
-      requested_at: String(a.requested_at).slice(0, 19),
-    });
-    byInvoice.set(a.paymentid, list);
-  }
-
   return invoices.map((i: any) => ({
     paymentid: i.paymentid,
     origin: i.origin,
@@ -90,6 +55,5 @@ export async function listInvoices(barbershopid: string): Promise<InvoiceView[]>
     next_attempt_at: i.next_attempt_at ?? null,
     canceled_at: i.canceled_at ?? null,
     cancel_reason: i.cancel_reason ?? null,
-    attempts: byInvoice.get(i.paymentid) ?? [],
   }));
 }
