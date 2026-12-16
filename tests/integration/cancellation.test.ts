@@ -310,13 +310,41 @@ describe('cancelamento da assinatura', () => {
       expect((await preview(owner)).status).toBe(409);
     });
 
-    it.each([['trialing'], ['comped'], ['canceled'], ['expired'], ['suspended']])('RF01: em %s -> 409', async (status) => {
+    it.each([['trialing'], ['comped'], ['canceled'], ['expired']])('RF01: em %s -> 409', async (status) => {
       const owner = await registerOwner('cn-rf01');
       if (status !== 'trialing') await updateSubscription(owner.barbershopid, `status = '${status}'`);
       const res = await cancel(owner);
       expect(res.status).toBe(409);
       expect(res.body).toMatchObject({ error: 'NOTHING_TO_CANCEL', message: 'Não há assinatura paga para cancelar.' });
       expect((await preview(owner)).status).toBe(409);
+    });
+
+    it('suspensa por falta de pagamento: cancela na hora e a fatura em aberto deixa de ser cobrada', async () => {
+      const { owner, paymentid } = await pastDue('cn-susp');
+      await updateSubscription(owner.barbershopid, `status = 'suspended', suspended_at = NOW()`);
+      expect((await preview(owner)).body.data).toEqual({ type: 'IMMEDIATE', refund_value: null, access_until: null, back_to_trial: false });
+
+      const res = await cancel(owner);
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ type: 'IMMEDIATE', status: 'canceled', refunded_value: null });
+      expect(await sub(owner)).toMatchObject({ status: 'canceled', cancel_reason: 'PRICE' });
+      const invoice = (await invoices(owner)).find((i) => i.paymentid === paymentid);
+      expect(invoice).toMatchObject({ status: 'CANCELED', cancel_reason: 'SUBSCRIPTION_CANCELED', next_attempt_at: null });
+      expect(refundCalls()).toBe(0);
+      expect((await createCategory(owner)).status).toBe(402);
+
+      // Voltar é pelo checkout, sem cobrar a fatura antiga.
+      expect((await doCheckout(owner)).status).toBe(200);
+      expect((await sub(owner)).status).toBe('active');
+      expect((await invoices(owner)).find((i) => i.paymentid === paymentid).status).toBe('CANCELED');
+    });
+
+    it.each([[0], [1]])('suspensa com o período ainda vigente (chargeback; cancelamento agendado = %s): cancela na hora', async (scheduled) => {
+      const owner = await subscribedAfterTrial(`cn-susp-vig${scheduled}`);
+      await paidDaysAgo(owner, 20);
+      await updateSubscription(owner.barbershopid, `status = 'suspended', suspended_at = NOW(), cancel_at_period_end = ${scheduled}`);
+      expect((await preview(owner)).body.data.type).toBe('IMMEDIATE');
+      expect((await cancel(owner)).body.data).toMatchObject({ type: 'IMMEDIATE', status: 'canceled', cancel_at_period_end: false });
     });
 
     it('CT15: barber recebe 403 nas três rotas', async () => {

@@ -19,6 +19,7 @@ import {
  * - **Arrependimento:** até 7 dias depois do 1º pagamento da história da barbearia, estorno integral da fatura
  *   da 1ª compra. Vale uma vez. Quem assinou durante o trial volta para o trial; os demais ficam `canceled`.
  * - **Período já vencido** (atraso, renovação em cobrança): cancela na hora; a fatura em aberto para de ser cobrada.
+ * - **Suspensa** (falta de pagamento, estorno ou chargeback): cancela na hora, mesmo antes do fim do período.
  * - **Cancelamento normal:** no fim do período pago, sem reembolso; o job não renova e efetiva o `canceled`.
  * - **Reativação:** desfaz o cancelamento agendado enquanto o período não acabou.
  */
@@ -47,7 +48,7 @@ export type CancelResult = {
 
 const REFUND_WINDOW_DAYS = 7;
 const DETAIL_MAX = 500;
-const CANCELABLE = new Set<string>([SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE]);
+const CANCELABLE = new Set<string>([SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE, SubscriptionStatus.SUSPENDED]);
 
 type Plan =
   | { type: "REFUND"; invoices: Invoice[]; backToTrial: boolean }
@@ -139,13 +140,16 @@ export class CancellationService {
     if (!CANCELABLE.has(sub.getStatus())) {
       throw new BillingError(409, "NOTHING_TO_CANCEL", "Não há assinatura paga para cancelar.");
     }
-    if (Number(sub.getCancelAtPeriodEnd()) === 1) {
+    // Suspensa com cancelamento agendado (ex.: chargeback depois de agendar): pode encerrar já.
+    if (sub.getStatus() !== SubscriptionStatus.SUSPENDED && Number(sub.getCancelAtPeriodEnd()) === 1) {
       throw new BillingError(409, "ALREADY_CANCELED", "O cancelamento já está agendado.");
     }
   }
 
   /** Decide o tipo de cancelamento. */
   private async plan(sub: Subscription, now: string): Promise<Plan> {
+    // Já está em somente leitura: não há acesso a manter até o fim do período.
+    if (sub.getStatus() === SubscriptionStatus.SUSPENDED) return { type: "IMMEDIATE" };
     const invoices = await this.regretInvoices(sub, now);
     if (invoices) {
       const trialEnd = sub.getTrialEndsAt();
