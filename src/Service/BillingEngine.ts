@@ -52,10 +52,22 @@ function sanitize(payload: unknown): unknown {
   return JSON.parse(JSON.stringify(payload ?? null, (key, value) => (key === "creditCardToken" ? undefined : value)));
 }
 
-/** Mensagem do Asaas, sem nada que pareça número de cartão ou documento. */
+const CARD_TOKEN_VALUE = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
+
+/**
+ * Mensagem do Asaas para a remessa e a tela, sem nada que pareça número de cartão ou documento.
+ * Token não reconhecido vira a recusa padrão: o texto do Asaas traz o próprio token e não ajuda o dono.
+ */
 function asaasMessage(err: AsaasError, fallback: string): string {
   const description = err.errors[0]?.description || fallback;
+  if (/creditCardToken/i.test(description)) return fallback;
   return description.replace(/\d[\d .\-/]{9,}\d/g, "***").slice(0, 255);
+}
+
+/** Retorno de erro do Asaas para o suporte: mantém o código e o texto, sem o valor do token. */
+function failurePayload(err: AsaasError): unknown {
+  const errors = err.errors.map((e) => ({ ...e, description: e.description.replace(CARD_TOKEN_VALUE, "***") }));
+  return { errors, kind: err.kind };
 }
 
 const nowWithMs = () => `${nowBillingDateTime()}.${String(Date.now() % 1000).padStart(3, "0")}`;
@@ -320,7 +332,7 @@ export class BillingEngine {
         error_code: errorCode,
         error_message: result === AttemptResult.REFUSED || result === AttemptResult.ERROR ? message : null,
         asaas_payment_id: payment?.id ?? null,
-        response_payload: sanitize(payment ?? { errors: failure!.errors, kind: failure!.kind }),
+        response_payload: sanitize(payment ?? failurePayload(failure!)),
         duration_ms: durationMs,
         resolved_by: result === AttemptResult.TIMEOUT || result === AttemptResult.PENDING_ANALYSIS ? null : "SYNC",
       });

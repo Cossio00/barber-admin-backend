@@ -6,6 +6,7 @@ import express, { json } from 'express';
 import cors from 'cors';
 import routes from './routes';
 import { startBillingScheduler } from './Jobs/scheduler';
+import { trustedProxyHops } from './Utils/ClientIp';
 
 const app = express();
 
@@ -15,6 +16,9 @@ const allowedOrigins = [
 ];
 
 const port = process.env.PORT || 3010;
+
+// Atrás de proxy (Render), sem isto o IP enviado ao Asaas seria o do proxy, não o do cliente.
+app.set('trust proxy', trustedProxyHops());
 
 app.use(json());
 app.use(cors({
