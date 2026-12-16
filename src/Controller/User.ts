@@ -4,12 +4,37 @@ import { User } from '../Model/User';
 import ApiResponse from '../Utils/apiResponse';
 import bcrypt from 'bcrypt';
 import { isBlank, isValidEmail, isValidPhone, normalizeEmail, onlyDigits } from '../Utils/Validators';
+import { getOrCreateSubscription, getPlanLimits } from '../Service/SubscriptionService';
 
 // ======================================================
 // AUXILIAR: Verificação de proprietário
 // ======================================================
 
 const isOwner = (req: any) => req.user?.role === 'owner';
+
+// ======================================================
+// AUXILIAR: Limite de profissionais do plano (card 13)
+// ======================================================
+
+class PlanLimitError extends Error {
+  constructor(readonly maxBarbers: number) {
+    super('PLAN_LIMIT_REACHED');
+  }
+}
+
+/** Dentro da transação (trava a assinatura): profissionais ativos, dono incluso, já no limite → PlanLimitError. */
+async function assertWithinPlanLimit(tx: { query: (sql: string, params?: any[]) => Promise<any> }, barbershopid: string) {
+  const { maxBarbers, active } = await getPlanLimits(tx, barbershopid);
+  if (maxBarbers !== null && active >= maxBarbers) throw new PlanLimitError(maxBarbers);
+}
+
+const planLimitResponse = (res: any, err: PlanLimitError) =>
+  ApiResponse.error(
+    res,
+    `Seu plano permite até ${err.maxBarbers} profissionais (incluindo você). Faça upgrade para adicionar mais.`,
+    'PLAN_LIMIT_REACHED',
+    403
+  );
 
 // ======================================================
 // 1. CADASTRAR BARBEIRO
@@ -126,15 +151,19 @@ async function createBarber(req: any, res: any) {
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `;
 
-    const result: any = await db.query(userSql, [
-      user.getUserId(),
-      user.getUsername(),
-      user.getEmail(),
-      user.getPasswordHash(),
-      user.getPhone(),
-      user.getRole(),
-      barbershopid
-    ]);
+    await getOrCreateSubscription(barbershopid);
+    const result: any = await db.transaction(async (tx) => {
+      await assertWithinPlanLimit(tx, barbershopid);
+      return tx.query(userSql, [
+        user.getUserId(),
+        user.getUsername(),
+        user.getEmail(),
+        user.getPasswordHash(),
+        user.getPhone(),
+        user.getRole(),
+        barbershopid
+      ]);
+    });
 
     if (result.affectedRows > 0) {
       return ApiResponse.success(
@@ -162,6 +191,7 @@ async function createBarber(req: any, res: any) {
     );
 
   } catch (err: any) {
+    if (err instanceof PlanLimitError) return planLimitResponse(res, err);
     console.error('Error creating barber:', err);
 
     if (err.code === 'ER_DUP_ENTRY') {
@@ -518,18 +548,27 @@ async function reactivateBarber(req: any, res: any) {
       );
     }
 
-    const result: any = await db.query(
-      `
-        UPDATE users
-        SET active = 1,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE userid = ?
-          AND barbershopid = ?
-          AND role = 'barber'
-          AND active = 0
-      `,
-      [id, barbershopid]
-    );
+    await getOrCreateSubscription(barbershopid);
+    const result: any = await db.transaction(async (tx) => {
+      const inactive: any = await tx.query(
+        `SELECT userid FROM users WHERE userid = ? AND barbershopid = ? AND role = 'barber' AND active = 0 FOR UPDATE`,
+        [id, barbershopid]
+      );
+      if (inactive.length === 0) return { affectedRows: 0 };
+      await assertWithinPlanLimit(tx, barbershopid);
+      return tx.query(
+        `
+          UPDATE users
+          SET active = 1,
+              updated_at = CURRENT_TIMESTAMP
+          WHERE userid = ?
+            AND barbershopid = ?
+            AND role = 'barber'
+            AND active = 0
+        `,
+        [id, barbershopid]
+      );
+    });
 
     if (result.affectedRows === 0) {
       return ApiResponse.error(
@@ -548,6 +587,7 @@ async function reactivateBarber(req: any, res: any) {
     );
 
   } catch (err: any) {
+    if (err instanceof PlanLimitError) return planLimitResponse(res, err);
     console.error("Error reactivating barber:", err);
 
     return ApiResponse.error(

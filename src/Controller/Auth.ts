@@ -4,6 +4,7 @@ import { User } from '../Model/User';
 import ApiResponse from '../Utils/apiResponse';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import { createTrialSubscription, getOrCreateSubscription, toLoginSummary } from '../Service/SubscriptionService';
 import { isBlank, isValidEmail, isValidPhone, normalizeEmail, onlyDigits } from '../Utils/Validators';
 import dotenv from 'dotenv';
 dotenv.config();
@@ -64,7 +65,6 @@ async function register(req: any, res: any) {
       INSERT INTO barbershop (barbershopid, barbershopname, barbershopslug)
       VALUES (?, ?, ?)
     `;
-    await db.query(barbershopSql, [barbershopId, barbershopname, barbershopSlug]);
 
     const user = new User({
       userid: userId,
@@ -80,15 +80,24 @@ async function register(req: any, res: any) {
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `;
 
-    const result: any = await db.query(userSql, [
-      user.getUserId(),
-      user.getUsername(),
-      user.getEmail(),
-      user.getPasswordHash(),
-      user.getPhone(),
-      user.getRole(),
-      barbershopId
-    ]);
+    // Barbearia, dono e assinatura em trial são gravados juntos: se um falhar, nada fica.
+    const result: any = await db.transaction(async (tx) => {
+      await tx.query(barbershopSql, [barbershopId, barbershopname, barbershopSlug]);
+
+      const userResult = await tx.query(userSql, [
+        user.getUserId(),
+        user.getUsername(),
+        user.getEmail(),
+        user.getPasswordHash(),
+        user.getPhone(),
+        user.getRole(),
+        barbershopId
+      ]);
+
+      await createTrialSubscription(tx, barbershopId);
+
+      return userResult;
+    });
 
     if (result.affectedRows > 0) {
 
@@ -120,6 +129,10 @@ async function register(req: any, res: any) {
 
     return ApiResponse.error(res, "Não foi possível criar a conta", "CREATE_FAILED", 500);
   } catch (err: any) {
+    // Dois cadastros simultâneos com o mesmo e-mail passam pela checagem acima; a chave única barra o segundo.
+    if (err?.code === 'ER_DUP_ENTRY' && String(err.sqlMessage).includes('users.email')) {
+      return ApiResponse.error(res, "Este email já está cadastrado", "EMAIL_ALREADY_EXISTS", 409);
+    }
     console.error('Error registering user:', err);
     return ApiResponse.error(res, "Erro interno ao cadastrar", "REGISTER_FAILED", 500);
   }
@@ -154,6 +167,8 @@ async function login(req: any, res: any) {
       return ApiResponse.error(res, "Email ou senha inválidos", "INVALID_CREDENTIALS", 401);
     }
 
+    const subscription = await getOrCreateSubscription(user.barbershopid);
+
     const token = jwt.sign(
       {
         userId: user.userid,
@@ -175,7 +190,8 @@ async function login(req: any, res: any) {
         role: user.role,
         barbershopid: user.barbershopid,
         barbershopname: user.barbershopname,
-        barbershopslug: user.barbershopslug
+        barbershopslug: user.barbershopslug,
+        subscription: toLoginSummary(subscription)
       },
       token
     });
