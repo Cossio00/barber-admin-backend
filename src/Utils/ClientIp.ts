@@ -11,6 +11,11 @@ export function trustedProxyHops(): number {
   return 0;
 }
 
+/** true quando TRUST_PROXY foi definido com um valor válido (inclusive 0: sem proxy na frente). */
+export function isTrustProxyConfigured(): boolean {
+  return /^\d$/.test(process.env.TRUST_PROXY?.trim() ?? "");
+}
+
 /** IP de quem está na tela (sem o prefixo IPv6 de endereços IPv4). Atrás de proxy, depende de TRUST_PROXY. */
 export function clientIp(req: any): string {
   const ip = String(req.ip || req.socket?.remoteAddress || "");
