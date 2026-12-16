@@ -161,9 +161,13 @@ async function updateWeeklySchedule(req: any, res: any) {
       }
 
       await db.query(
-        `INSERT INTO work_schedule (barbershopid, userid, weekday, starttime, endtime, active)
-         VALUES (?, ?, ?, ?, ?, 1) AS new
-         ON DUPLICATE KEY UPDATE starttime = new.starttime, endtime = new.endtime, active = 1`,
+        `INSERT INTO work_schedule
+          (barbershopid, userid, weekday, starttime, endtime, active)
+        VALUES (?, ?, ?, ?, ?, 1)
+        ON DUPLICATE KEY UPDATE
+          starttime = VALUES(starttime),
+          endtime = VALUES(endtime),
+          active = 1`,
         [barbershopid, target.barberId, d.weekday, d.starttime, d.endtime]
       );
 
