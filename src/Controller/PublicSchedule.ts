@@ -364,12 +364,14 @@ async function createPublicAppointment(req: any, res: any) {
     }
 
     /* Cria ou reativa o vínculo entre cliente e barbearia */
-    await db.query(
-      `INSERT INTO barbershopclient (barbershopid, clientid, active)
-       VALUES (?, ?, 1) AS new
-       ON DUPLICATE KEY UPDATE active = 1`,
-      [barbershopId, clientId]
-    );
+   await db.query(
+    `INSERT INTO barbershopclient
+      (barbershopid, clientid, active)
+    VALUES (?, ?, 1)
+    ON DUPLICATE KEY UPDATE
+      active = 1`,
+    [barbershopId, clientId]
+  );
 
     /* Cria o agendamento */
     const serviceId = randomUUID().slice(0, 30);
