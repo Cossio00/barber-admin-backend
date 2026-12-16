@@ -11,6 +11,7 @@ import { subscriptionGuard, subscriptionGuardAllowReadOnly } from './Middleware/
 import { createBarber, deactivateBarber, listBarbers, reactivateBarber, updateBarber } from './Controller/User';
 import { createException, deleteException, getEffectiveDay, getWeeklySchedule, listExceptions, updateWeeklySchedule } from './Controller/Schedule';
 import { cancel, cancelPreview, changePlan, changePlanPreview, checkout, getInvoices, getPlans, getSubscription, reactivate } from './Controller/Subscription';
+import { getBillingHealth } from './Controller/Health';
 import { asaasWebhook } from './Controller/AsaasWebhook';
 import { getPaymentMethod, updatePaymentMethod } from './Controller/PaymentMethod';
 import { createPublicAppointment, getPublicAvailability, getPublicBarber, getPublicBarbershop } from './Controller/PublicSchedule';
@@ -31,6 +32,9 @@ router.post('/public/:slug/appointments', publicBookingLimit, async (req, res) =
 
 // ====================== WEBHOOK DO ASAAS (pública; autenticada pelo header asaas-access-token) ======================
 router.post('/webhooks/asaas', async (req, res) => await asaasWebhook(req, res));
+
+// ====================== MONITOR (pública; autenticada pelo header x-monitor-token) ======================
+router.get('/health/billing', async (req, res) => await getBillingHealth(req, res));
 
 // ====================== ASSINATURA (sem subscriptionGuard: precisam funcionar em somente leitura) ======================
 router.get('/plans',        authenticateToken, tenantMiddleware, async (req, res) => await getPlans(req, res));

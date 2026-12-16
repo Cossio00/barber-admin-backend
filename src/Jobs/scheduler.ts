@@ -1,27 +1,14 @@
 import cron from "node-cron";
-import { BILLING_TIMEZONE } from "../Utils/BillingDates";
+import { billingDate, BILLING_TIMEZONE, toBillingDateTime } from "../Utils/BillingDates";
+import { hasCompletedSince, hasRecentUnansweredCharge, lastCompletedRun } from "../Service/JobRunService";
 import { retryScheduleFromEnv } from "../Utils/RetrySchedule";
-import { RoutineName, runBillingJob } from "./BillingJob";
+import { JobOptions, runBillingJob } from "./BillingJob";
+import { lastDueAt, routineCron, SCHEDULED_ROUTINES } from "./schedule";
 
-type ScheduledRoutine = { routine: RoutineName; env: string; defaultCron: string; waitSeconds: number };
+/** Minuto 15: longe dos horários padrão das rotinas (00:30 e 03:00). */
+const RECOVERY_CRON = "15 * * * *";
 
-/**
- * Horários das rotinas, em Brasília (decisão D27-d). As faturas saem às 00:30 e são cobradas às 03:00.
- * A cobrança espera até 30 min se o faturamento ainda estiver rodando, para não perder o dia.
- */
-export const SCHEDULED_ROUTINES: readonly ScheduledRoutine[] = [
-  { routine: "faturamento", env: "BILLING_INVOICE_JOB_CRON", defaultCron: "30 0 * * *", waitSeconds: 0 },
-  { routine: "cobranca", env: "BILLING_CHARGE_JOB_CRON", defaultCron: "0 3 * * *", waitSeconds: 1800 },
-];
-
-/** Expressão do .env; inválida (ou ausente) usa o padrão, com aviso quando inválida. */
-export function routineCron({ env, defaultCron }: Pick<ScheduledRoutine, "env" | "defaultCron">): string {
-  const raw = process.env[env]?.trim();
-  if (!raw) return defaultCron;
-  if (cron.validate(raw)) return raw;
-  console.warn(`[billing-job] ${env} inválido ("${raw}"): usando o padrão ${defaultCron}`);
-  return defaultCron;
-}
+const isDisabled = () => process.env.BILLING_JOB_ENABLED === "false";
 
 /**
  * Agenda as rotinas diárias junto com o servidor (card 10). Desligável por BILLING_JOB_ENABLED=false, para quem
@@ -29,7 +16,7 @@ export function routineCron({ env, defaultCron }: Pick<ScheduledRoutine, "env" |
  */
 export function startBillingScheduler() {
   retryScheduleFromEnv(); // avisa já na subida se o calendário de retentativas for inválido
-  if (process.env.BILLING_JOB_ENABLED === "false") {
+  if (isDisabled()) {
     console.info("[billing-job] agendamento desligado (BILLING_JOB_ENABLED=false)");
     return [];
   }
@@ -43,7 +30,7 @@ export function startBillingScheduler() {
       expression,
       async () => {
         try {
-          await runBillingJob({ routine, waitSeconds });
+          await runBillingJob({ routine, waitSeconds, origin: "SCHEDULED" });
         } catch (err: any) {
           console.error(`[billing-job] execução da rotina "${routine}" falhou:`, err?.message ?? err);
         }
@@ -53,4 +40,50 @@ export function startBillingScheduler() {
     console.info(`[billing-job] ${routine} agendado: "${expression}" (${BILLING_TIMEZONE})`);
     return task;
   });
+}
+
+/** Procura rotina perdida agora e a cada hora (card 20). Segue o BILLING_JOB_ENABLED. */
+export function startMissedRoutineRecovery() {
+  if (isDisabled()) return null;
+  void recoverMissedRoutines();
+  return cron.schedule(RECOVERY_CRON, () => recoverMissedRoutines(), {
+    timezone: BILLING_TIMEZONE, name: "billing-recovery", noOverlap: true,
+  });
+}
+
+/** Folga para o Asaas mostrar uma cobrança interrompida (a mesma da reconciliação de PROCESSING no BillingJob). */
+const UNANSWERED_GRACE_MS = 10 * 60_000;
+
+/**
+ * Roda as rotinas cujo horário de hoje já passou e que não foram concluídas desde então, na ordem do dia.
+ * Só o dia atual: as datas das tentativas são por dia, então uma rotina de ontem é coberta pela de hoje.
+ * Nunca lança: o que falhar ou for adiado aqui é tentado de novo na próxima verificação.
+ */
+export async function recoverMissedRoutines(options: Pick<JobOptions, "now" | "engine" | "webhooks"> = {}): Promise<void> {
+  const now = options.now ?? new Date();
+  const yesterday = new Date(now.getTime() - 24 * 3600_000);
+  for (const scheduled of SCHEDULED_ROUTINES) {
+    const { routine } = scheduled;
+    const due = lastDueAt(routineCron(scheduled), now, yesterday);
+    if (!due || billingDate(due) !== billingDate(now)) continue; // o horário de hoje ainda não passou
+    try {
+      let since = toBillingDateTime(due);
+      if (routine === "cobranca") {
+        // Faturamento refeito depois da cobrança do dia: ela não viu as faturas novas e precisa rodar de novo.
+        const invoicing = await lastCompletedRun("faturamento");
+        if (invoicing?.origin === "RECOVERY" && invoicing.startedAt > since) since = invoicing.startedAt;
+        if (await hasCompletedSince(routine, since)) continue;
+        if (await hasRecentUnansweredCharge(toBillingDateTime(new Date(now.getTime() - UNANSWERED_GRACE_MS)))) {
+          console.warn("[billing-job] cobranca não recuperada agora: há cobrança recente sem resposta. Nova verificação em até 1 hora");
+          return;
+        }
+      }
+      const result = await runBillingJob({ ...options, routine, origin: "RECOVERY", unlessCompletedSince: since });
+      if (!result.ran && result.reason === "LOCKED") return; // outra execução em andamento: a próxima verificação confere
+    } catch (err: any) {
+      // Cobrar sem ter faturado marcaria a cobrança do dia como feita: para aqui.
+      console.error(`[billing-job] recuperação da rotina "${routine}" falhou:`, err?.message ?? err);
+      return;
+    }
+  }
 }

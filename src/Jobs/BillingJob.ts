@@ -4,6 +4,7 @@ import { BillingError } from "../Service/BillingError";
 import {
   invalidateSubscriptionCache, markCanceled, markExpired, markPastDue, suspend,
 } from "../Service/SubscriptionService";
+import { finishRun, hasCompletedSince, JobRunOrigin, startRun } from "../Service/JobRunService";
 import { insertRenewalInvoice, renewalPeriodStart } from "../Service/RenewalInvoice";
 import { WebhookService, webhookService } from "../Service/WebhookService";
 import { addDaysToDate, billingDate, BillingCycleType, toBillingDateTime } from "../Utils/BillingDates";
@@ -63,12 +64,16 @@ export type JobOptions = {
   routine?: RoutineName;
   /** Quanto esperar se outra execução estiver em andamento (padrão 0: ignora esta). */
   waitSeconds?: number;
+  /** Quem disparou, para o registro da execução (padrão MANUAL). */
+  origin?: JobRunOrigin;
+  /** Não roda se a rotina já foi concluída desde este horário ("YYYY-MM-DD HH:MM:SS", Brasília). */
+  unlessCompletedSince?: string;
   now?: Date;
   engine?: BillingEngine;
   webhooks?: WebhookService;
 };
 
-export type JobResult = { ran: false } | { ran: true; summary: JobSummary };
+export type JobResult = { ran: false; reason: "LOCKED" | "ALREADY_RAN" } | { ran: true; summary: JobSummary };
 
 const WEBHOOK_MAX_PROCESS_ATTEMPTS = 4; // 1 na chegada + até 3 reprocessamentos
 const UNRESOLVED_SQL = `('PROCESSING', 'PENDING_ANALYSIS', 'TIMEOUT')`;
@@ -86,12 +91,29 @@ const emptySummary = (): JobSummary => ({
 
 export async function runBillingJob(options: JobOptions = {}): Promise<JobResult> {
   // Uma execução por vez, mesmo com mais de uma instância do servidor.
-  const locked = await db.withLock("billing_job", options.waitSeconds ?? 0, () => new BillingJob(options).run());
+  const locked = await db.withLock("billing_job", options.waitSeconds ?? 0, () => runRecorded(options));
   if (!locked.acquired) {
     console.warn("[billing-job] já existe uma execução em andamento: esta foi ignorada");
-    return { ran: false };
+    return { ran: false, reason: "LOCKED" };
   }
-  return { ran: true, summary: locked.result };
+  return locked.result;
+}
+
+/** Já dentro da trava: confere se ainda precisa rodar (outra instância pode ter acabado de rodar) e registra. */
+async function runRecorded(options: JobOptions): Promise<JobResult> {
+  const { routine, unlessCompletedSince } = options;
+  if (routine && unlessCompletedSince && (await hasCompletedSince(routine, unlessCompletedSince))) {
+    return { ran: false, reason: "ALREADY_RAN" };
+  }
+  const origin = options.origin ?? "MANUAL";
+  if (origin === "RECOVERY") console.warn(`[billing-job] ${routine ?? "completo"} não rodou no horário: executando agora`);
+
+  const startedAt = options.now ?? new Date();
+  const clock = Date.now();
+  const runid = await startRun(routine, origin, startedAt);
+  const summary = await new BillingJob(options).run();
+  await finishRun(runid, new Date(startedAt.getTime() + Date.now() - clock), summary);
+  return { ran: true, summary };
 }
 
 class BillingJob {
