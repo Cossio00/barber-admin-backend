@@ -61,16 +61,15 @@ export const authenticateToken = (req: AuthRequest, res: Response, next: NextFun
       [decoded.userId]
     );
 
-    if (rows.length === 0) {
+    const user = rows?.[0];
+    
+    if (!user) {
       return res.status(401).json({
         success: false,
-        message: "Usuário não encontrado.",
-        code: "USER_NOT_FOUND"
+        code: 'USER_NOT_FOUND',
+        message: 'Usuário não encontrado.'
       });
-    }
-
-    const user = rows[0];
-
+}
     // 3. Impede o acesso de barbeiros desativados.
     if (user.role === 'barber' && Number(user.active) === 0) {
       return res.status(403).json({
