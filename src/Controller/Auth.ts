@@ -138,33 +138,71 @@ async function register(req: any, res: any) {
   }
 }
 
+
 async function login(req: any, res: any) {
   try {
     const { email, password } = req.body;
 
     if (!email || !password) {
-      return ApiResponse.error(res, "Email e senha são obrigatórios", "MISSING_CREDENTIALS", 400);
+      return ApiResponse.error(
+        res,
+        "Email e senha são obrigatórios",
+        "MISSING_CREDENTIALS",
+        400
+      );
     }
 
     const rows: any = await db.query(
       `SELECT
-        us.userid, us.username, us.email, us.password_hash, us.role, us.barbershopid, bs.barbershopname, bs.barbershopslug
+        us.userid,
+        us.username,
+        us.email,
+        us.password_hash,
+        us.role,
+        us.active,
+        us.barbershopid,
+        bs.barbershopname,
+        bs.barbershopslug
       FROM users AS us
       INNER JOIN barbershop AS bs
-      ON us.barbershopid = bs.barbershopid
+        ON us.barbershopid = bs.barbershopid
       WHERE us.email = ?;`,
       [email]
     );
 
     if (rows.length === 0) {
-      return ApiResponse.error(res, "Email ou senha inválidos", "INVALID_CREDENTIALS", 401);
+      return ApiResponse.error(
+        res,
+        "Email ou senha inválidos",
+        "INVALID_CREDENTIALS",
+        401
+      );
     }
 
     const user = rows[0];
-    const passwordMatch = await bcrypt.compare(password, user.password_hash);
+
+    const passwordMatch = await bcrypt.compare(
+      password,
+      user.password_hash
+    );
 
     if (!passwordMatch) {
-      return ApiResponse.error(res, "Email ou senha inválidos", "INVALID_CREDENTIALS", 401);
+      return ApiResponse.error(
+        res,
+        "Email ou senha inválidos",
+        "INVALID_CREDENTIALS",
+        401
+      );
+    }
+
+    // Impede o login de barbeiros desativados pelo proprietário.
+    if (user.role === 'barber' && Number(user.active) === 0) {
+      return ApiResponse.error(
+        res,
+        "Sua conta foi desativada pelo proprietário da barbearia.",
+        "ACCOUNT_DISABLED",
+        403
+      );
     }
 
     const subscription = await getOrCreateSubscription(user.barbershopid);
@@ -195,10 +233,18 @@ async function login(req: any, res: any) {
       },
       token
     });
+
   } catch (err: any) {
     console.error('Error logging in:', err);
-    return ApiResponse.error(res, "Erro ao fazer login", "LOGIN_FAILED", 500);
+
+    return ApiResponse.error(
+      res,
+      "Erro ao fazer login",
+      "LOGIN_FAILED",
+      500
+    );
   }
 }
+
 
 export { register, login };
