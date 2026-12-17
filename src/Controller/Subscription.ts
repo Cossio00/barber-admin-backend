@@ -29,7 +29,6 @@ async function getPlans(req: any, res: any) {
 async function getSubscription(req: any, res: any) {
   try {
     const details = await getSubscriptionDetails(req.barbershopid);
-    console.log(details)
     return ApiResponse.success(res, "Assinatura", details);
   } catch (err: any) {
     console.error("Error fetching subscription:", err);
