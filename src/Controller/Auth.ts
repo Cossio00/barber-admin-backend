@@ -148,7 +148,7 @@ async function login(req: any, res: any) {
 
     const rows: any = await db.query(
       `SELECT
-        us.userid, us.username, us.email, us.password_hash, us.role, us.barbershopid, bs.barbershopname, bs.barbershopslug
+        us.userid, us.username, us.email, us.password_hash, us.role, us.barbershopid, bs.barbershopname, bs.barbershopslug, us.active
       FROM users AS us
       INNER JOIN barbershop AS bs
       ON us.barbershopid = bs.barbershopid
@@ -167,6 +167,14 @@ async function login(req: any, res: any) {
       return ApiResponse.error(res, "Email ou senha inválidos", "INVALID_CREDENTIALS", 401);
     }
 
+    if (user.role === 'barber' && Number(user.active) === 0) {
+    return ApiResponse.error(
+      res,
+      "Sua conta foi desativada pelo proprietário",
+      "ACCOUNT_DISABLED",
+      403
+    );
+}
     const subscription = await getOrCreateSubscription(user.barbershopid);
 
     const token = jwt.sign(
