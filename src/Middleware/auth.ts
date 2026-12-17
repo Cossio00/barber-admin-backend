@@ -47,7 +47,7 @@ export const authenticateToken = (req: AuthRequest, res: Response, next: NextFun
 
   try {
     // 2. Consulta o estado atual do usuário no banco.
-    const rows: any = await db.query(
+    const rows: any = db.query(
       `SELECT
         userid,
         username,
