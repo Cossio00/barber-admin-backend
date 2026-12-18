@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { getClient, createClient, deleteClient } from './Controller/Client';
-import { getCategory, createCategory, updateCategory, deleteCategory } from './Controller/Category';
+import { getCategory, createCategory, updateCategory, deleteCategory, saveMyCategories, updateCategorySettings } from './Controller/Category';
 import { getService, getServices, getServicesAgenda, createService, updateService, updateServiceStatus, deleteService } from './Controller/Service';
 import { getClosures, getClosureDetails, getClosureOverview, createClosure } from './Controller/Closure';
 import { register, login } from './Controller/Auth';
@@ -73,9 +73,12 @@ router.delete('/client/:id', authenticateToken, tenantMiddleware, subscriptionGu
 
 // ====================== CATEGORY ======================
 router.get('/category', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getCategory(req, res));
+router.put('/category/me', authenticateToken, tenantMiddleware, async (req, res) => await saveMyCategories(req,res));
+router.put('/category/settings', authenticateToken, tenantMiddleware, isOwner, async (req, res) => await updateCategorySettings(req,res));
+
 router.post('/category', authenticateToken, tenantMiddleware, subscriptionGuard, isOwner, async (req, res) => await createCategory(req, res));
 router.put('/category/:id', authenticateToken, tenantMiddleware, subscriptionGuard, isOwner, async (req, res) => await updateCategory(req, res));
-router.delete('/category/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await deleteCategory(req, res));
+router.delete('/category/:id', authenticateToken, tenantMiddleware, subscriptionGuard, isOwner, async (req, res) => await deleteCategory(req, res));
 
 // ====================== ADMIN ======================
 
