@@ -59,7 +59,7 @@ async function getCategory(req: any, res: any) {
  
     return ApiResponse.successList(
       res,
-      { categories, allowPriceOverride },
+      { categories, allowPriceOverride, isOwner: req.user?.role === "owner" },
       "Categorias listadas com sucesso"
     );
   } catch (err: any) {
