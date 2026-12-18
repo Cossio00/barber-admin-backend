@@ -73,8 +73,8 @@ router.delete('/client/:id', authenticateToken, tenantMiddleware, subscriptionGu
 
 // ====================== CATEGORY ======================
 router.get('/category', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await getCategory(req, res));
-router.post('/category', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await createCategory(req, res));
-router.put('/category/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await updateCategory(req, res));
+router.post('/category', authenticateToken, tenantMiddleware, subscriptionGuard, isOwner, async (req, res) => await createCategory(req, res));
+router.put('/category/:id', authenticateToken, tenantMiddleware, subscriptionGuard, isOwner, async (req, res) => await updateCategory(req, res));
 router.delete('/category/:id', authenticateToken, tenantMiddleware, subscriptionGuard, async (req, res) => await deleteCategory(req, res));
 
 // ====================== ADMIN ======================
