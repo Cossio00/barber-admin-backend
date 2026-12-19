@@ -1,4 +1,3 @@
-// Controllers/publicController.ts  (substitui o arquivo atual das rotas públicas)
 import db from "../dbConfig/db";
 import { randomUUID } from "crypto";
 import ApiResponse from "../Utils/apiResponse";
@@ -16,15 +15,26 @@ async function getBarbershopIdBySlug(slug: string): Promise<string | null> {
 }
 
 /** Serviço ativo que pertence a um barbeiro ativo da barbearia. */
+/** Serviço ativo que o barbeiro (ativo) realiza, com o preço efetivo. */
 async function loadBookableCategory(barbershopId: string, barberId: string, categoryId: number): Promise<any | null> {
   const rows: any = await db.query(
-    `SELECT c.categoryid, c.categoryvalue, c.categoryduration
+    `SELECT c.categoryid, c.categoryduration,
+            CASE
+              WHEN b.barbershopallowpriceoverride = 1 AND cu.customvalue IS NOT NULL
+                THEN cu.customvalue
+              ELSE c.categoryvalue
+            END AS categoryvalue
        FROM category c
-       JOIN users u ON u.userid = c.categoryuserid AND u.barbershopid = c.barbershopid
-      WHERE c.categoryid = ? AND c.barbershopid = ? AND c.categoryuserid = ?
+       JOIN barbershop b ON b.barbershopid = c.barbershopid
+       JOIN categoryuser cu ON cu.categoryid = c.categoryid
+                           AND cu.barbershopid = c.barbershopid
+                           AND cu.userid = ?
+                           AND cu.active = 1
+       JOIN users u ON u.userid = cu.userid AND u.barbershopid = c.barbershopid
+      WHERE c.categoryid = ? AND c.barbershopid = ?
         AND c.categoryactive = 1 AND u.active = 1
       LIMIT 1`,
-    [categoryId, barbershopId, barberId]
+    [barberId, categoryId, barbershopId]
   );
   return rows.length === 0 ? null : rows[0];
 }
@@ -124,12 +134,22 @@ async function getPublicBarber(req: any, res: any) {
     }
 
     const categories: any = await db.query(
-      `SELECT categoryid, categorydescription, categoryvalue, categoryduration
-         FROM category
-        WHERE barbershopid = ? AND categoryuserid = ? AND categoryactive = 1
-        ORDER BY categorydescription ASC`,
-      [barbershopId, barberId]
-    );
+    `SELECT c.categoryid, c.categorydescription, c.categoryduration,
+            CASE
+              WHEN b.barbershopallowpriceoverride = 1 AND cu.customvalue IS NOT NULL
+                THEN cu.customvalue
+              ELSE c.categoryvalue
+            END AS categoryvalue
+      FROM category c
+      JOIN barbershop b ON b.barbershopid = c.barbershopid
+      JOIN categoryuser cu ON cu.categoryid = c.categoryid
+                          AND cu.barbershopid = c.barbershopid
+                          AND cu.userid = ?
+                          AND cu.active = 1
+      WHERE c.barbershopid = ? AND c.categoryactive = 1
+      ORDER BY c.categorydescription ASC`,
+    [barberId, barbershopId]
+  );
 
     // Dias da semana em que o barbeiro atende (0 = domingo ... 6 = sábado),
     // para o calendário desabilitar dias sem expediente.
