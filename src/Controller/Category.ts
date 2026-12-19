@@ -92,7 +92,22 @@ async function createCategory(req: any, res: any) {
     );
  
     if (result.affectedRows > 0) {
-      return ApiResponse.success(res, "Categoria criada com sucesso", { categoryId: result.insertId }, 201);
+      const generatedId = result.insertId;
+
+      // o owner que criou já passa a realizar o serviço
+      try {
+        await db.query(
+          `INSERT INTO categoryuser (categoryid, userid, barbershopid, active)
+          VALUES (?, ?, ?, 1)
+          ON DUPLICATE KEY UPDATE active = 1`,
+          [generatedId, req.user?.userId, barbershopid]
+        );
+      } catch (linkErr: any) {
+        // a categoria já existe: não derruba a criação, o owner ainda pode marcar "Realizo" na tela
+        console.error("Error linking owner to new category:", linkErr);
+      }
+
+      return ApiResponse.success(res, "Categoria criada com sucesso", { categoryId: generatedId }, 201);
     }
  
     return ApiResponse.error(res, "Não foi possível inserir a categoria", "DB_INSERT_FAILED", 500);
