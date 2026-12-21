@@ -49,7 +49,7 @@ async function getServices(req: any, res: any) {
     const sql = `
       SELECT s.serviceid, c.clientid, c.clientname, s.servicedate,
              cat.categorydescription as servicecategory,
-             cat.categoryvalue, s.servicestatus
+             s.servicevalue, s.servicestatus
       FROM service s
       JOIN client c ON s.serviceclientid = c.clientid
       JOIN category cat ON s.servicecategoryid = cat.categoryid
@@ -99,7 +99,7 @@ async function getServicesAgenda(req: any, res: any) {
     const sql = `
       SELECT s.serviceid, c.clientid, c.clientname, s.servicedate,
              cat.categorydescription as servicecategory,
-             cat.categoryvalue, s.servicestatus
+             s.servicevalue, s.servicestatus
       FROM service s
       JOIN client c ON s.serviceclientid = c.clientid
       JOIN category cat ON s.servicecategoryid = cat.categoryid
