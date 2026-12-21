@@ -5,7 +5,7 @@ class ServiceGet {
     private servicedate: string;
     private servicecategory: string;
     private servicecategoryname: string;
-    private categoryvalue: number;
+    private servicevalue: number;
     private servicestatus: string;
 
 
@@ -16,7 +16,7 @@ class ServiceGet {
         this.servicedate = body.servicedate;
         this.servicecategory = body.servicecategory;
         this.servicecategoryname = body.servicecategoryname;
-        this.categoryvalue = body.categoryvalue;
+        this.servicevalue = body.servicevalue;
         this.servicestatus = body.servicestatus;
     }
 
@@ -44,8 +44,8 @@ class ServiceGet {
         return this.servicecategoryname;
     }
 
-    getCategoryValue() {
-        return this.categoryvalue;
+    getServiceValue() {
+        return this.servicevalue;
     }
     
     getServiceStatus() {
@@ -76,8 +76,8 @@ class ServiceGet {
         this.servicecategoryname = categoryName;
     }
 
-    setCategoryValue(value: number) {
-        this.categoryvalue = value;
+    setServiceValue(value: number) {
+        this.servicevalue = value;
     }
     
     setServiceStatus(serviceStatus: string) {
